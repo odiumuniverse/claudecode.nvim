@@ -299,18 +299,11 @@ mise exec -- busted tests/unit/diff_provider_spec.lua   # one upstream-style spe
 scripts/test-nvim.sh spec/review/hunks_spec.lua         # one real-Neovim spec
 ```
 
-Our code lives in its own modules: `lua/claudecode/review/`, `lua/claudecode/hooks/`, `lua/claudecode/zen/` and `lua/claudecode/features/`. Upstream's files get only small marked seams, so rebasing stays cheap.
+Our code lives in its own modules: `lua/claudecode/review/`, `lua/claudecode/hooks/`, `lua/claudecode/zen/` and `lua/claudecode/features/`. Upstream's files get only small marked seams, so merging upstream stays cheap.
 
 ## Syncing with upstream
 
-For maintainers. The `upstream` remote points at coder/claudecode.nvim, with pushes disabled. `fork/sync.sh` rebases our commits onto `upstream/main` and then recreates the cleanup commit, which removes Coder's release and agent tooling listed in `fork/cleanup.txt`.
-
-```sh
-fork/sync.sh
-git push --force-with-lease origin HEAD
-```
-
-If the rebase stops on a conflict, resolve it, run `git rebase --continue`, then `fork/sync.sh --continue`.
+For maintainers. The `upstream` remote points at coder/claudecode.nvim, with pushes disabled. `fork/sync.sh` merges `upstream/main` and, in the same merge commit, deletes Coder's release and agent tooling listed in `fork/cleanup.txt`. If the merge stops on a conflict, resolve it, `git add` the files, then run `fork/sync.sh --continue`.
 
 This README sits in `.github/` so that it never conflicts with upstream's root `README.md`. GitHub shows this one first.
 

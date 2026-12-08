@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Rebase fork commits onto upstream/main and recreate the cleanup commit on top.
+# Merge upstream/main into the current branch and delete the upstream files listed in fork/cleanup.txt.
 #
-#   fork/sync.sh             fetch upstream, drop the cleanup commit, rebase, redo cleanup
-#   fork/sync.sh --continue  redo cleanup after a stopped rebase was finished by hand
-#   fork/sync.sh --cleanup   only (re)create the cleanup commit
+#   fork/sync.sh             fetch upstream, merge it, delete the listed files, commit the merge
+#   fork/sync.sh --continue  commit the merge once its conflicts are resolved and added
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-subject="fork: remove upstream release and agent tooling"
 list="fork/cleanup.txt"
 
 die() {
@@ -16,54 +14,49 @@ die() {
   exit 1
 }
 
-rebase_in_progress() {
-  [[ -d "$(git rev-parse --git-path rebase-merge)" || -d "$(git rev-parse --git-path rebase-apply)" ]]
+merge_in_progress() {
+  git rev-parse -q --verify MERGE_HEAD >/dev/null
 }
 
+# Deleting a listed file also settles its conflict: upstream changed a file we do not keep.
 cleanup() {
   local paths=() line
   while IFS= read -r line; do
     [[ -z "$line" || "$line" == \#* ]] && continue
     paths+=("$line")
   done <"$list"
-
-  git rm -r -q --ignore-unmatch -- "${paths[@]}"
-  if git diff --cached --quiet; then
-    echo "sync: nothing to clean"
-    return
-  fi
-  git commit -q -m "$subject"
-  echo "sync: cleanup commit $(git rev-parse --short HEAD)"
+  # -f: the merge has staged upstream's new and changed files, and git rm keeps staged changes without it.
+  git rm -r -q -f --ignore-unmatch -- "${paths[@]}"
 }
 
-# The cleanup commit may sit anywhere in our series once new commits land on top of it.
-drop_cleanup() {
-  local sha
-  sha=$(git log --format=%H --fixed-strings --grep="$subject" upstream/main..HEAD)
-  [[ -z "$sha" ]] && return
-  [[ $(wc -l <<<"$sha") -gt 1 ]] && die "several cleanup commits: $sha"
-  git rebase -q --onto "$sha^" "$sha"
+finish() {
+  cleanup
+  if [[ -n "$(git diff --name-only --diff-filter=U)" ]]; then
+    git diff --name-only --diff-filter=U | sed 's/^/  /' >&2
+    die "resolve these, git add them, then run 'fork/sync.sh --continue'"
+  fi
+  git commit -q --no-edit --cleanup=strip
+  echo "sync: merged upstream/main $(git rev-parse --short HEAD^2) as $(git rev-parse --short HEAD)"
 }
 
 case "${1:-}" in
 --continue)
-  rebase_in_progress && die "finish the rebase first: git rebase --continue"
-  cleanup
-  ;;
---cleanup)
-  cleanup
+  merge_in_progress || die "no merge in progress"
+  finish
   ;;
 "")
+  merge_in_progress && die "a merge is in progress: finish it with 'fork/sync.sh --continue'"
   if ! git diff --quiet || ! git diff --cached --quiet; then
     die "commit or stash your changes first"
   fi
   git fetch -q upstream
-  drop_cleanup
-  if ! git rebase -q upstream/main; then
-    die "rebase stopped on a conflict: resolve it, run 'git rebase --continue', then 'fork/sync.sh --continue'"
+  if git merge-base --is-ancestor upstream/main HEAD; then
+    echo "sync: already up to date with upstream/main"
+    exit 0
   fi
-  cleanup
-  echo "sync: done, publish with: git push --force-with-lease origin HEAD"
+  git merge -q --no-ff --no-commit -m "Merge upstream/main $(git rev-parse --short upstream/main)" upstream/main || true
+  merge_in_progress || die "git merge did not start"
+  finish
   ;;
 *)
   die "unknown argument: $1"
