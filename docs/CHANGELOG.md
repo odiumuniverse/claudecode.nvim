@@ -2,12 +2,24 @@
 
 ## Unreleased
 
-Upstream merged up to `b9a7edf` (2026-12-03): 244 commits, nearly all fixes to the Claude terminal, the WebSocket server, selection tracking, `openFile` and the @mention queue.
+## 1.5.0 (2026-12-09)
+
+Six months of upstream fixes: coder/claudecode.nvim merged up to `b9a7edf` (2026-12-03), 244 commits to the Claude terminal, the connection to Claude, selection tracking, `openFile` and @mentions.
 
 ### Upgrading
 
-- The Claude terminal buffer has the filetype `claudecode`, and Ctrl-Z in it suspends Neovim (upstream #202, #448).
+- The Claude terminal buffer has the filetype `claudecode`, and Ctrl-Z in it suspends Neovim.
 - The docs are much shorter; `:help claudecode` holds the details.
+
+### Fixed
+
+- Closing the Claude terminal stops Claude, and a plugin reload finds the Claude that runs.
+- Autocmds of other plugins no longer move the Claude terminal into the wrong window.
+- A dead connection drops fast; a live Claude no longer times out.
+- @mentions arrive once and in order, with absolute paths; `:ClaudeCodeAdd` takes paths with spaces.
+- `openFile` selects the lines Claude asks for and leaves your Visual mode, unsaved text and focus alone.
+- The selection Claude sees counts multibyte characters and Select mode as Neovim does.
+- Project folders with spaces, commas, `$` or `\` in the name work.
 
 ## 1.4.0 (2026-10-23)
 

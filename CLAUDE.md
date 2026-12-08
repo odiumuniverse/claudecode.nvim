@@ -384,7 +384,7 @@ Log levels for authentication events:
 
 A release of this repository updates two files:
 
-1. **`VERSION`** - our version, one line (`1.4.0`). `lua/claudecode/init.lua` reads it when it loads, for `:checkhealth` and the MCP `serverInfo`. Upstream's release-please bumps its own `VERSION`: on a merge, keep ours.
+1. **`VERSION`** - our version, one line (`1.5.0`). `lua/claudecode/init.lua` reads it when it loads, for `:checkhealth` and the MCP `serverInfo`. Upstream's release-please bumps its own `VERSION`: on a merge, keep ours.
 2. **`docs/CHANGELOG.md`** - Turn "Unreleased" into the release section with its date and a line on what the release is about; keep "Upgrading" for anything that changes what users press or set.
 
 ### Release Commands
@@ -393,7 +393,7 @@ A release of this repository updates two files:
 
 ```bash
 # What changed since the last release
-git log --oneline v1.4.0..HEAD
+git log --oneline v1.5.0..HEAD
 
 # Annotated tag on main; the maintainer pushes main and the tag
 git tag -a vX.Y.Z -m "claudecode.nvim X.Y.Z"
