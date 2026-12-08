@@ -17,6 +17,10 @@ scripts/tla
 # reads .github/workflows/test.yml
 tests/unit/workflow_cache_spec.lua
 
+# Specs of the upstream commands we cut (docs/DESIGN.md item 7)
+tests/integration/diff_hand_over_spec.lua
+tests/unit/claudecode_send_text_command_spec.lua
+
 # Release tooling (VERSION stays: init.lua reads our version from it)
 .release-please-manifest.json
 CHANGELOG.md

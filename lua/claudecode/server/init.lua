@@ -3,8 +3,12 @@ local claudecode_main = require("claudecode") -- Added for version access
 local logger = require("claudecode.logger")
 local tcp_server = require("claudecode.server.tcp")
 local tools = require("claudecode.tools.init") -- Added: Require the tools module
+local utils = require("claudecode.utils")
 
 local MCP_PROTOCOL_VERSION = "2024-11-05"
+
+-- Neovim 0.10 renamed vim.tbl_islist to vim.islist.
+local islist = vim.islist or vim.tbl_islist
 
 local M = {}
 
@@ -14,12 +18,14 @@ local M = {}
 ---@field auth_token string|nil The authentication token for validating connections
 ---@field handlers table Message handlers by method name
 ---@field ping_timer table|nil Timer for sending pings
+---@field in_flight table<table, boolean> The requests whose handler is running, each as `{ client, id }`
 M.state = {
   server = nil,
   port = nil,
   auth_token = nil,
   handlers = {},
   ping_timer = nil,
+  in_flight = {},
 }
 
 ---Initialize the WebSocket server
@@ -51,14 +57,20 @@ function M.start(config, auth_token)
       M._handle_message(client, message)
     end,
     on_connect = function(client)
-      -- Log connection with auth status
+      -- This runs at the TCP accept, before the handshake, so the token has not been checked yet.
       if M.state.auth_token then
-        logger.debug("server", "Authenticated WebSocket client connected:", client.id)
+        logger.debug("server", "WebSocket client connected, awaiting authentication:", client.id)
       else
         logger.debug("server", "WebSocket client connected (no auth):", client.id)
       end
+    end,
+    on_open = function(client)
+      -- With a token, the handshake has passed the token check by now, so the client is authenticated.
+      if M.state.auth_token then
+        logger.debug("server", "Authenticated WebSocket client connected:", client.id)
+      end
 
-      -- Notify main module about new connection for queue processing
+      -- The client completed its WebSocket handshake, so it can take the queued @ mentions now.
       local main_module = require("claudecode")
       if main_module.process_mention_queue then
         vim.schedule(function()
@@ -78,17 +90,20 @@ function M.start(config, auth_token)
       )
 
       -- Close diffs this client opened but never resolved (issue #248) -- only if
-      -- the diff module is in use. Scheduled: diff cleanup touches window APIs.
+      -- the diff module is in use. Scheduled, because this runs in a libuv callback. A client without a completed
+      -- handshake ran no tool, so it owns no diff.
       local diff = package.loaded["claudecode.diff"]
-      if diff then
+      if diff and client.handshake_complete then
         local client_id = client.id
         vim.schedule(function()
-          diff.close_diffs_for_client(client_id, "client disconnected")
+          utils.when_windows_allowed(function()
+            diff.close_diffs_for_client(client_id, "client disconnected")
+          end)
         end)
       end
     end,
     on_error = function(error_msg)
-      logger.error("server", "WebSocket server error:", error_msg)
+      logger.one_line("error", "server", error_msg)
     end,
   }
 
@@ -128,6 +143,16 @@ function M.stop()
     diff.close_pending_diffs("server stopping")
   end
 
+  -- A request whose handler is still running has no sender yet, so nothing above can answer it.
+  for in_flight in pairs(M.state.in_flight) do
+    M.state.in_flight[in_flight] = nil
+    M.send_response(in_flight.client, in_flight.id, nil, {
+      code = -32603,
+      message = "Internal error",
+      data = "The server stopped before the call finished",
+    })
+  end
+
   tcp_server.stop_server(M.state.server)
 
   -- CRITICAL: Clear global deferred responses to prevent memory leaks and hanging
@@ -156,7 +181,8 @@ function M._handle_message(client, message)
   end
 
   if type(parsed) ~= "table" or parsed.jsonrpc ~= "2.0" then
-    M.send_response(client, parsed.id, nil, {
+    local request_id = type(parsed) == "table" and parsed.id or nil
+    M.send_response(client, request_id, nil, {
       code = -32600,
       message = "Invalid Request",
       data = "Not a valid JSON-RPC 2.0 request",
@@ -189,7 +215,16 @@ function M._handle_request(client, request)
     return
   end
 
+  -- A request has no answer until its handler returns, and a blocking tool has no sender before that. When Neovim
+  -- exits inside the handler (a `nested = true` ClaudeCodeDiffOpened handler that runs :qa!), the handler never
+  -- returns, so `stop` answers the request, and this function sends nothing after it.
+  local in_flight = { client = client, id = id }
+  M.state.in_flight[in_flight] = true
   local success, result, error_data = pcall(handler, client, params)
+  if not M.state.in_flight[in_flight] then
+    return
+  end
+  M.state.in_flight[in_flight] = nil
   if success then
     -- Check if this is a deferred response (blocking tool)
     if result and result._deferred then
@@ -273,6 +308,37 @@ function M._handle_notification(client, notification)
   end
 end
 
+---@param value any
+---@return string size Byte length of a string, entry count of a table, otherwise the type name
+local function describe_size(value)
+  if type(value) == "string" then
+    return #value .. " bytes"
+  elseif type(value) ~= "table" then
+    return type(value)
+  end
+  local count = 0
+  for _ in pairs(value) do
+    count = count + 1
+  end
+  return count .. " entries"
+end
+
+---Summarize tool arguments or a tool result for debug logs. Values can hold file contents (openDiff's
+---new_file_contents) or selected text, and debug logs reach :messages, so only key names and sizes are kept.
+---@param value any
+---@return string summary For example `{new_file_contents=120 bytes, tab_name=18 bytes}`
+local function describe_fields(value)
+  if type(value) ~= "table" then
+    return describe_size(value)
+  end
+  local fields = {}
+  for key, field in pairs(value) do
+    table.insert(fields, tostring(key) .. "=" .. describe_size(field))
+  end
+  table.sort(fields)
+  return "{" .. table.concat(fields, ", ") .. "}"
+end
+
 ---Register message handlers for the server
 function M.register_handlers()
   M.state.handlers = {
@@ -307,13 +373,27 @@ function M.register_handlers()
     end,
 
     ["tools/call"] = function(client, params)
-      logger.debug(
-        "server",
-        "Received tools/call. Tool: ",
-        params and params.name,
-        " Arguments: ",
-        vim.inspect(params and params.arguments)
-      )
+      local invalid
+      -- A request without params arrives as a plain {}, which islist counts as a list, like []. A JSON {} carries the
+      -- empty-dict mark and passes.
+      if type(params) ~= "table" or islist(params) then
+        invalid = "params (an object is required)"
+      elseif type(params.name) ~= "string" then
+        invalid = "name (a string is required)"
+      elseif params.arguments ~= nil and (type(params.arguments) ~= "table" or islist(params.arguments)) then
+        invalid = "arguments (an object is required)"
+      end
+      if invalid then
+        logger.debug("server", "Rejected tools/call:", invalid)
+        return nil,
+          {
+            code = tools.ERROR_CODES.INVALID_PARAMS,
+            message = "Invalid params",
+            data = "Missing or invalid parameter: " .. invalid,
+          }
+      end
+
+      logger.debug("server", "Received tools/call:", params.name, "arguments:", describe_fields(params.arguments))
       local result_or_error_table = tools.handle_invoke(client, params)
 
       -- Check if this is a deferred response (blocking tool)
@@ -323,8 +403,10 @@ function M.register_handlers()
         return result_or_error_table
       end
 
-      -- Log the response for debugging
-      logger.debug("server", "Response - tools/call", params and params.name .. ":", vim.inspect(result_or_error_table))
+      local err = result_or_error_table.error
+      local outcome = err and ("error " .. tostring(err.code) .. " " .. tostring(err.message))
+        or ("result " .. describe_fields(result_or_error_table.result))
+      logger.debug("server", "Response - tools/call", params.name .. ":", outcome)
 
       if result_or_error_table.error then
         return nil, result_or_error_table.error
@@ -377,7 +459,8 @@ function M.send_response(client, id, result, error_data)
 
   local response = {
     jsonrpc = "2.0",
-    id = id,
+    -- JSON-RPC requires "id": null when the request id is unknown. A Lua nil would drop the field.
+    id = id == nil and vim.NIL or id,
   }
 
   if error_data then
@@ -394,8 +477,10 @@ end
 ---Broadcast a message to all connected clients
 ---@param method string The method name
 ---@param params table|nil The parameters to send
----@return boolean success Whether broadcast was successful
-function M.broadcast(method, params)
+---@param on_written fun(written: integer)|nil When a connected client took the message: called once after the writes
+---  finished, with how many succeeded (see tcp.lua broadcast)
+---@return boolean success Whether a connected client took the message
+function M.broadcast(method, params, on_written)
   if not M.state.server then
     return false
   end
@@ -407,8 +492,7 @@ function M.broadcast(method, params)
   }
 
   local json_message = vim.json.encode(message)
-  tcp_server.broadcast(M.state.server, json_message)
-  return true
+  return tcp_server.broadcast(M.state.server, json_message, on_written) > 0
 end
 
 ---Get server status information

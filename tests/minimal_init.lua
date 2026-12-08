@@ -1,5 +1,18 @@
 -- Minimal Neovim configuration for tests
 
+-- Put the stub tests/bin/claude first on PATH so no test starts the host's real claude. Neovims that plenary's
+-- test_file starts load this file again with the inherited PATH, so prepend only once.
+local stub_dir = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/bin"
+local path = vim.env.PATH or ""
+if path:sub(1, #stub_dir + 1) ~= stub_dir .. ":" then
+  vim.env.PATH = stub_dir .. (path ~= "" and ":" .. path or "")
+end
+
+-- See tests/helpers/termopen_wait.lua for why termopen waits for exec.
+vim.fn.termopen = dofile(
+  vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/helpers/termopen_wait.lua"
+)(vim.fn.termopen)
+
 -- Set up package path
 local package_root = vim.fn.stdpath("data") .. "/site/pack/vendor/start/"
 local install_path = package_root .. "plenary.nvim"
@@ -14,6 +27,19 @@ if vim.fn.empty(vim.fn.glob(install_path)) > 0 then
     install_path,
   })
   vim.cmd([[packadd plenary.nvim]])
+end
+
+-- claudecode.nvim: upstream's specs check upstream's views, so review and zen stay off in them; spec/ checks ours.
+-- A preload entry outlives the package.loaded resets that some specs do before they call setup again.
+local repo_root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
+package.preload["claudecode.features"] = function()
+  local features = dofile(repo_root .. "/lua/claudecode/features/init.lua")
+  local setup = features.setup
+  features.setup = function(user, plugin_config)
+    user = vim.tbl_deep_extend("force", user or {}, { review = { enabled = false }, zen = { enabled = false } })
+    return setup(user, plugin_config)
+  end
+  return features
 end
 
 -- Add package paths for development
@@ -64,35 +90,5 @@ if not vim.g.loaded_claudecode and should_load then
   require("claudecode").setup({
     auto_start = false,
     log_level = "trace", -- More verbose for tests
-  })
-end
-
--- Global cleanup function for plenary test harness
-_G.claudecode_test_cleanup = function()
-  -- Clear global deferred responses
-  if _G.claude_deferred_responses then
-    _G.claude_deferred_responses = {}
-  end
-
-  -- Stop claudecode if running
-  local ok, claudecode = pcall(require, "claudecode")
-  if ok and claudecode.state and claudecode.state.server then
-    local selection_ok, selection = pcall(require, "claudecode.selection")
-    if selection_ok and selection.disable then
-      selection.disable()
-    end
-
-    if claudecode.stop then
-      claudecode.stop()
-    end
-  end
-end
-
--- Auto-cleanup when using plenary test harness
-if vim.env.PLENARY_TEST_HARNESS then
-  vim.api.nvim_create_autocmd("VimLeavePre", {
-    callback = function()
-      _G.claudecode_test_cleanup()
-    end,
   })
 end

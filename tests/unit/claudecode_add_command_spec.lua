@@ -174,14 +174,24 @@ describe("ClaudeCodeAdd command", function()
     before_each(function()
       claudecode.setup({ auto_start = false })
 
+      local raw_handler
       for _, call in ipairs(vim.api.nvim_create_user_command.calls) do
         if call.vals[1] == "ClaudeCodeAdd" then
-          command_handler = call.vals[2]
+          raw_handler = call.vals[2]
           break
         end
       end
 
-      assert.is_function(command_handler, "Command handler should be a function")
+      assert.is_function(raw_handler, "Command handler should be a function")
+
+      -- The command reads `opts.fargs`; tests pass `{ args = "..." }`, so derive
+      -- `fargs` by a plain whitespace split. Tests can also pass `fargs` directly.
+      command_handler = function(opts)
+        if opts.fargs == nil and opts.args ~= nil then
+          opts.fargs = opts.args == "" and {} or vim.split(opts.args, "%s+")
+        end
+        return raw_handler(opts)
+      end
     end)
 
     describe("validation", function()
@@ -214,7 +224,7 @@ describe("ClaudeCodeAdd command", function()
           filePath = "/home/user/test.lua",
           lineStart = nil,
           lineEnd = nil,
-        })
+        }, match._)
       end)
 
       it("should handle absolute paths", function()
@@ -234,10 +244,10 @@ describe("ClaudeCodeAdd command", function()
         command_handler({ args = "/current/dir/src/routes/$post.tsx" })
 
         assert.spy(mock_server.broadcast).was_called_with("at_mentioned", {
-          filePath = "src/routes/$post.tsx",
+          filePath = "/current/dir/src/routes/$post.tsx",
           lineStart = nil,
           lineEnd = nil,
-        })
+        }, match._)
         assert.spy(mock_logger.error).was_not_called()
       end)
 
@@ -261,7 +271,7 @@ describe("ClaudeCodeAdd command", function()
           filePath = "/existing/file.lua",
           lineStart = nil,
           lineEnd = nil,
-        })
+        }, match._)
         assert.spy(mock_logger.debug).was_called()
       end)
 
@@ -272,7 +282,7 @@ describe("ClaudeCodeAdd command", function()
           filePath = "/existing/dir/",
           lineStart = nil,
           lineEnd = nil,
-        })
+        }, match._)
         assert.spy(mock_logger.debug).was_called()
       end)
 
@@ -296,7 +306,7 @@ describe("ClaudeCodeAdd command", function()
 
         command_handler({ args = "/current/dir/src/test.lua" })
 
-        assert.spy(mock_server.broadcast).was_called_with("at_mentioned", match.is_table())
+        assert.spy(mock_server.broadcast).was_called_with("at_mentioned", match.is_table(), match._)
         assert.spy(mock_logger.debug).was_called()
       end)
 
@@ -307,7 +317,7 @@ describe("ClaudeCodeAdd command", function()
           filePath = "/existing/dir/",
           lineStart = nil,
           lineEnd = nil,
-        })
+        }, match._)
       end)
     end)
 
@@ -319,7 +329,7 @@ describe("ClaudeCodeAdd command", function()
           filePath = "/existing/file.lua",
           lineStart = 0,
           lineEnd = 2,
-        })
+        }, match._)
       end)
     end)
 
@@ -332,7 +342,7 @@ describe("ClaudeCodeAdd command", function()
             filePath = "/existing/file.lua",
             lineStart = nil,
             lineEnd = nil,
-          })
+          }, match._)
         end)
 
         it("should parse file path with start line", function()
@@ -342,7 +352,7 @@ describe("ClaudeCodeAdd command", function()
             filePath = "/existing/file.lua",
             lineStart = 49,
             lineEnd = nil,
-          })
+          }, match._)
         end)
 
         it("should parse file path with start and end lines", function()
@@ -352,7 +362,37 @@ describe("ClaudeCodeAdd command", function()
             filePath = "/existing/file.lua",
             lineStart = 49,
             lineEnd = 99,
-          })
+          }, match._)
+        end)
+
+        it("should handle a path containing spaces (Neovim-expanded `%`)", function()
+          vim.fn.filereadable = spy.new(function(path)
+            return path == "/existing/my file.lua" and 1 or 0
+          end)
+
+          command_handler({ args = "/existing/my\\ file.lua", fargs = { "/existing/my file.lua" } })
+
+          assert.spy(mock_server.broadcast).was_called_with("at_mentioned", {
+            filePath = "/existing/my file.lua",
+            lineStart = nil,
+            lineEnd = nil,
+          }, match._)
+          assert.spy(mock_logger.error).was_not_called()
+        end)
+
+        it("should handle a path with spaces plus line numbers", function()
+          vim.fn.filereadable = spy.new(function(path)
+            return path == "/existing/my file.lua" and 1 or 0
+          end)
+
+          command_handler({ args = "/existing/my\\ file.lua 10 20", fargs = { "/existing/my file.lua", "10", "20" } })
+
+          assert.spy(mock_server.broadcast).was_called_with("at_mentioned", {
+            filePath = "/existing/my file.lua",
+            lineStart = 9,
+            lineEnd = 19,
+          }, match._)
+          assert.spy(mock_logger.error).was_not_called()
         end)
       end)
 
@@ -415,7 +455,7 @@ describe("ClaudeCodeAdd command", function()
             filePath = "/existing/dir/",
             lineStart = nil,
             lineEnd = nil,
-          })
+          }, match._)
           assert.spy(mock_logger.debug).was_called()
         end)
       end)
@@ -428,7 +468,7 @@ describe("ClaudeCodeAdd command", function()
             filePath = "/existing/file.lua",
             lineStart = 49,
             lineEnd = 49, -- 50 - 1 (converted to 0-indexed)
-          })
+          }, match._)
         end)
 
         it("should handle large line numbers", function()
@@ -438,7 +478,7 @@ describe("ClaudeCodeAdd command", function()
             filePath = "/existing/file.lua",
             lineStart = 999,
             lineEnd = 1999,
-          })
+          }, match._)
         end)
 
         it("should handle single line specification", function()
@@ -448,7 +488,7 @@ describe("ClaudeCodeAdd command", function()
             filePath = "/existing/file.lua",
             lineStart = 41,
             lineEnd = nil,
-          })
+          }, match._)
         end)
       end)
 
@@ -460,17 +500,17 @@ describe("ClaudeCodeAdd command", function()
             filePath = "/home/user/test.lua",
             lineStart = 9,
             lineEnd = 19,
-          })
+          }, match._)
         end)
 
-        it("should format cwd-relative paths with line numbers", function()
+        it("should send an in-cwd path as its absolute path with line numbers", function()
           command_handler({ args = "/current/dir/relative.lua 5" })
 
           assert.spy(mock_server.broadcast).was_called_with("at_mentioned", {
-            filePath = "relative.lua",
+            filePath = "/current/dir/relative.lua",
             lineStart = 4,
             lineEnd = nil,
-          })
+          }, match._)
         end)
       end)
     end)
@@ -496,7 +536,7 @@ describe("ClaudeCodeAdd command", function()
         return path, false
       end)
 
-      command_handler({ args = "/existing/file.lua" })
+      command_handler({ args = "/existing/file.lua", fargs = { "/existing/file.lua" } })
 
       assert.spy(mock_server.broadcast).was_called()
 

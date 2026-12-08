@@ -29,7 +29,7 @@ Tests come in two suites:
 - `mise run test` runs upstream's mocked suites in `tests/`.
 - Before every commit run `scripts/test-nvim.sh`, `mise run test`, `mise exec -- luacheck lua spec tests lazyvim --no-unused-args --no-max-line-length` and `mise exec -- treefmt --fail-on-change`, and check each commit, not only the last one. A change in behavior also gets a check by hand with a real Claude.
 
-Upstream: `fork/sync.sh` rebases our commits onto `upstream/main` and removes the files in `fork/cleanup.txt` again. Review replaces some upstream commands, and they are cut from upstream's code: `:ClaudeCodeDiffAccept`, `:ClaudeCodeDiffDeny`, `:ClaudeCodeCloseAllDiffs`, `:ClaudeCodeOpen`, `:ClaudeCodeClose`, `:ClaudeCodeStart`, `:ClaudeCodeStop`, `:ClaudeCodeStatus`, `:ClaudeCodeSelectModel`, `:ClaudeCodeSendText`. Keep them cut on a rebase and do not bring them back. The server starts with the plugin, and `:checkhealth claudecode` shows its state, the review hooks and zen.
+Upstream: `fork/sync.sh` merges `upstream/main` and deletes the files in `fork/cleanup.txt` in the merge commit. Review replaces some upstream commands, and they are cut from upstream's code: `:ClaudeCodeDiffAccept`, `:ClaudeCodeDiffDeny`, `:ClaudeCodeCloseAllDiffs`, `:ClaudeCodeOpen`, `:ClaudeCodeClose`, `:ClaudeCodeStart`, `:ClaudeCodeStop`, `:ClaudeCodeStatus`, `:ClaudeCodeSelectModel`, `:ClaudeCodeSendText`. Keep them cut on a merge and do not bring them back. The server starts with the plugin, and `:checkhealth claudecode` shows its state, the review hooks and zen.
 
 ## Common Development Commands
 
@@ -275,19 +275,11 @@ The plugin implements authentication using 128-bit tokens (32-char lowercase hex
 
 ### Manual Authentication Testing
 
-**Test Script Authentication Support**:
-
-```bash
-# Test scripts automatically detect and use authentication tokens
-cd scripts/
-./claude_interactive.sh  # Automatically reads auth token from lock file
-```
-
 **Authentication Flow Testing**:
 
 1. Start Neovim with the plugin: the server starts on its own, and `:checkhealth claudecode` shows it
 2. Check lock file contains `authToken`: `cat ~/.claude/ide/*.lock | jq .authToken`
-3. Test WebSocket connection with auth: Use test scripts in `scripts/` directory
+3. Test WebSocket connection with auth: use the `websocat` commands below
 4. Verify authentication in logs: Set `log_level = "debug"` in config
 
 **Testing Authentication Failures**:
@@ -383,7 +375,7 @@ Log levels for authentication events:
 
 ### Performance Optimizations
 
-- Selection tracking is debounced to reduce overhead
+- Selection tracking is debounced (100 ms) to reduce overhead. Leaving visual mode, editing or consuming the held text, and moving the cursor away from a held selection report at once. So does a change to the held text while you are in the Claude terminal (a reload, a plugin's edit): a listener from `nvim_buf_attach` on its buffer sees it, because `TextChanged` fires only for the current buffer
 - WebSocket frame processing optimized for JSON-RPC payload sizes
 - Connection pooling and cleanup to prevent resource leaks
 
@@ -395,24 +387,10 @@ Log levels for authentication events:
 
 ## Release Process
 
-### Version Updates
-
 A release of this repository updates two files:
 
-1. **`lua/claudecode/init.lua`** - Main version table. It feeds `:checkhealth` and the MCP `serverInfo`; on a rebase onto an upstream version bump, keep ours:
-
-   ```lua
-   M.version = {
-     major = 1,
-     minor = 1,  -- Update this
-     patch = 0,  -- Update this
-     prerelease = nil,  -- Remove for stable releases
-   }
-   ```
-
+1. **`VERSION`** - our version, one line (`1.4.0`). `lua/claudecode/init.lua` reads it when it loads, for `:checkhealth` and the MCP `serverInfo`. Upstream's release-please bumps its own `VERSION`: on a merge, keep ours.
 2. **`docs/CHANGELOG.md`** - Turn "Unreleased" into the release section with its date and a line on what the release is about; keep "Upgrading" for anything that changes what users press or set.
-
-The `"version"` strings in `scripts/claude_interactive.sh` and `scripts/lib_claude.sh` are what those test clients report; they are upstream's and stay as they are.
 
 ### Release Commands
 
@@ -420,7 +398,7 @@ The `"version"` strings in `scripts/claude_interactive.sh` and `scripts/lib_clau
 
 ```bash
 # What changed since the last release
-git log --oneline v1.1.0..HEAD
+git log --oneline v1.4.0..HEAD
 
 # Annotated tag on main; the maintainer pushes main and the tag
 git tag -a vX.Y.Z -m "claudecode.nvim X.Y.Z"
