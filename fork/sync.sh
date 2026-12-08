@@ -31,8 +31,12 @@ cleanup() {
 
 finish() {
   cleanup
-  if [[ -n "$(git diff --name-only --diff-filter=U)" ]]; then
-    git diff --name-only --diff-filter=U | sed 's/^/  /' >&2
+  local unmerged path
+  unmerged=$(git diff --name-only --diff-filter=U)
+  if [[ -n "$unmerged" ]]; then
+    while IFS= read -r path; do
+      echo "  $path" >&2
+    done <<<"$unmerged"
     die "resolve these, git add them, then run 'fork/sync.sh --continue'"
   fi
   git commit -q --no-edit --cleanup=strip
@@ -53,6 +57,11 @@ case "${1:-}" in
   if git merge-base --is-ancestor upstream/main HEAD; then
     echo "sync: already up to date with upstream/main"
     exit 0
+  fi
+  # Our ci.yml copies jobs of upstream's test.yml, which the cleanup deletes, so its changes never conflict.
+  base=$(git merge-base HEAD upstream/main)
+  if ! git diff --quiet "$base" upstream/main -- .github/workflows/test.yml; then
+    echo "sync: upstream changed its test.yml; port what ci.yml needs from: git diff $base upstream/main -- .github/workflows/test.yml"
   fi
   git merge -q --no-ff --no-commit -m "Merge upstream/main $(git rev-parse --short upstream/main)" upstream/main || true
   merge_in_progress || die "git merge did not start"

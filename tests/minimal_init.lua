@@ -29,18 +29,9 @@ if vim.fn.empty(vim.fn.glob(install_path)) > 0 then
   vim.cmd([[packadd plenary.nvim]])
 end
 
--- claudecode.nvim: upstream's specs check upstream's views, so review and zen stay off in them; spec/ checks ours.
--- A preload entry outlives the package.loaded resets that some specs do before they call setup again.
-local repo_root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
-package.preload["claudecode.features"] = function()
-  local features = dofile(repo_root .. "/lua/claudecode/features/init.lua")
-  local setup = features.setup
-  features.setup = function(user, plugin_config)
-    user = vim.tbl_deep_extend("force", user or {}, { review = { enabled = false }, zen = { enabled = false } })
-    return setup(user, plugin_config)
-  end
-  return features
-end
+-- claudecode.nvim: upstream's specs check upstream's views, so review and zen stay off in them and in the Neovims
+-- they start, which inherit the variable; spec/ checks ours.
+vim.env.CLAUDECODE_NVIM_FEATURES = "off"
 
 -- Add package paths for development
 vim.opt.runtimepath:append(vim.fn.expand("$HOME/.local/share/nvim/site/pack/vendor/start/plenary.nvim"))

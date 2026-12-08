@@ -45,9 +45,6 @@ describe("the terminal's placement in its own split", function()
         auto_start = false,
         log_level = "error",
         terminal_cmd = "sleep 3600",
-        -- claudecode.nvim: review would add --settings to the command, which sleep refuses; zen stays off too.
-        review = { enabled = false },
-        zen = { enabled = false },
         terminal = { provider = "native" },
       })
     ]])

@@ -1125,11 +1125,6 @@ function M._resolve_diff_as_saved(tab_name, buffer_id)
     return
   end
 
-  -- A custom provider answers through ctx.accept itself; nothing saves a provider's buffer here.
-  if diff_data.layout == "provider" then
-    return
-  end
-
   logger.debug("diff", "Accepting diff for", tab_name)
 
   -- Get content from buffer

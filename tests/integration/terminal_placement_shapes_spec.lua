@@ -29,9 +29,6 @@ describe("the terminal swap when a BufLeave autocmd enters another window, in ot
       auto_start = false,
       log_level = "error",
       terminal_cmd = "sleep 3600",
-      -- claudecode.nvim: review would add --settings to the command, which sleep refuses; zen stays off too.
-      review = { enabled = false },
-      zen = { enabled = false },
       terminal = { provider = "native" },
     })
     local terminal = require("claudecode.terminal")

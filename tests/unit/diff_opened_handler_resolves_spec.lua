@@ -99,7 +99,7 @@ describe("a ClaudeCodeDiffOpened handler that resolves the diff (#325)", functio
     {
       command = "an accept",
       run = function(data)
-        diff._resolve_diff_as_saved(data.tab_name, vim.api.nvim_win_get_buf(data.diff_window))
+        diff._resolve_diff_as_saved(data.tab_name, vim.api.nvim_get_current_buf())
       end,
       answer = "FILE_SAVED",
     },
