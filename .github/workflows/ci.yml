@@ -100,6 +100,11 @@ jobs:
   integration-tests:
     runs-on: ubuntu-latest
     needs: unit-tests
+    # Two runs side by side: "odd" uses a TMPDIR with a space and a %, where a temp path handed to an Ex command
+    # without fnameescape breaks.
+    strategy:
+      matrix:
+        tmpdir: [plain, odd]
 
     steps:
       - name: Checkout
@@ -117,13 +122,28 @@ jobs:
           version: 2026.11.5
           sha256: 7a5b051d6f17d335c502f8047a5175cf3103f347d91942771c60da4e302ebcb0
 
+      # plenary pinned as upstream's test.yml pins it, with the same note: whoever bumps the pin must recheck
+      # plenary's per-file timeout (50s) against FILE_TIMEOUT in scripts/run_integration_tests_individually.sh.
       - name: Install test dependencies
+        env:
+          PLENARY_SHA: 74b06c6c75e4eeb3108ec01852001636d85a932b
         run: |
-          git clone --depth 1 https://github.com/nvim-lua/plenary.nvim ~/.local/share/nvim/site/pack/vendor/start/plenary.nvim
+          plenary=~/.local/share/nvim/site/pack/vendor/start/plenary.nvim
+          git init -q "$plenary"
+          git -C "$plenary" fetch -q --depth 1 https://github.com/nvim-lua/plenary.nvim "$PLENARY_SHA"
+          git -C "$plenary" checkout -q FETCH_HEAD
           ln -s "$(pwd)" ~/.local/share/nvim/site/pack/vendor/start/claudecode.nvim
 
       - name: Run integration tests
-        run: ./scripts/run_integration_tests_individually.sh
+        env:
+          TMPDIR_KIND: ${{ matrix.tmpdir }}
+        run: |
+          if [ "$TMPDIR_KIND" = odd ]; then
+            export TMPDIR="$RUNNER_TEMP/odd tmp 50%"
+            mkdir -p "$TMPDIR"
+          fi
+          ./scripts/run_integration_tests_individually.sh
 
       - name: Reject-on-quit regression gate (#238)
-        run: nvim --headless -u NONE -l scripts/repro_issue_238.lua
+        if: matrix.tmpdir == 'plain'
+        run: nvim --headless -u NONE -c "luafile scripts/repro_issue_238.lua" -c "cquit 2"

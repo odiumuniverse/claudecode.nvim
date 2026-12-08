@@ -4,12 +4,30 @@
 local M = {}
 
 local logger = require("claudecode.logger")
+local owned = require("claudecode.terminal.owned")
 local utils = require("claudecode.utils")
 
 local bufnr = nil
 local winid = nil
 local jobid = nil
+-- The auto_close of the config that started (or adopted) the tracked job. Its exit handling uses this one.
+local job_auto_close = nil
+-- When the tracked job started (vim.loop.hrtime, ns). Only a close of a young job looks at its child (see close_terminal).
+local job_started_at = nil
 local tip_shown = false
+-- Whether get_active_bufnr already looked for a terminal to adopt. After a reload, its first call looks. Later calls
+-- need not: this module copy starts every terminal it tracks, and the entry points adopt for themselves.
+local adoption_checked = false
+-- Whether a start runs, from its split to the state that it records.
+local starting = false
+-- A close() that an autocmd of a start called. It runs when the start returns, because a close waits for the job to
+-- exit, and that wait cannot run inside termopen (on Neovim 0.8 it aborts the editor).
+local close_after_start = false
+
+-- Set on each terminal buffer this provider starts. Unlike the state above, a buffer variable survives a reload
+-- of this module, so the next module instance can adopt the terminal.
+local OWNED_MARK = owned.NATIVE_MARK
+local job_ended = owned.job_ended
 
 ---@type ClaudeCodeTerminalConfig
 local config = require("claudecode.terminal").defaults
@@ -18,6 +36,21 @@ local function cleanup_state()
   bufnr = nil
   winid = nil
   jobid = nil
+  job_auto_close = nil
+  job_started_at = nil
+end
+
+-- nvim_win_close raises E444 for the only window of the only tab page. Floating windows do not count.
+local function is_last_window(win)
+  if #vim.api.nvim_list_tabpages() > 1 then
+    return false
+  end
+  for _, other in ipairs(vim.api.nvim_list_wins()) do
+    if other ~= win and vim.api.nvim_win_get_config(other).relative == "" then
+      return false
+    end
+  end
+  return true
 end
 
 local function is_valid()
@@ -27,8 +60,9 @@ local function is_valid()
     return false
   end
 
-  -- If buffer is valid but window is invalid, try to find a window displaying this buffer
-  if not winid or not vim.api.nvim_win_is_valid(winid) then
+  -- If the tracked window is gone, or shows another buffer (for example after `:e file` in it), try to find a
+  -- window displaying this buffer
+  if not winid or not vim.api.nvim_win_is_valid(winid) or vim.api.nvim_win_get_buf(winid) ~= bufnr then
     -- Search all windows for our terminal buffer
     local windows = vim.api.nvim_list_wins()
     for _, win in ipairs(windows) do
@@ -40,6 +74,7 @@ local function is_valid()
       end
     end
     -- Buffer exists but no window displays it - this is normal for hidden terminals
+    winid = nil
     return true -- Buffer is valid even though not visible
   end
 
@@ -47,21 +82,102 @@ local function is_valid()
   return true
 end
 
-local function open_terminal(cmd_string, env_table, effective_config, focus)
-  focus = utils.normalize_focus(focus)
+---Forgets the tracked terminal when its job exits. With auto_close, also closes the tracked window.
+---@param job_id number
+---@param auto_close boolean|nil
+local function forget_exited_job(job_id, auto_close)
+  if job_id ~= jobid then
+    return
+  end
+  logger.debug("terminal", "Terminal process exited, cleaning up")
 
-  if is_valid() then -- Should not happen if called correctly, but as a safeguard
-    if focus then
-      -- Focus existing terminal: switch to terminal window and enter insert mode
-      vim.api.nvim_set_current_win(winid)
-      if effective_config.auto_insert ~= false then
-        vim.cmd("startinsert")
-      end
-    end
-    -- If focus=false, preserve user context by staying in current window
-    return true
+  -- Ensure we are operating on the correct window and buffer before closing
+  local current_winid_for_job = winid
+  local current_bufnr_for_job = bufnr
+
+  cleanup_state() -- Clear our managed state first
+
+  if not auto_close then
+    return
   end
 
+  if
+    current_winid_for_job
+    and vim.api.nvim_win_is_valid(current_winid_for_job)
+    and not is_last_window(current_winid_for_job)
+  then
+    -- Close the window only while it shows the terminal buffer. After the user shows a file in it, or after a wipe of
+    -- the buffer, it is the user's window now.
+    if current_bufnr_for_job and vim.api.nvim_buf_is_valid(current_bufnr_for_job) then
+      if vim.api.nvim_win_get_buf(current_winid_for_job) == current_bufnr_for_job then
+        vim.api.nvim_win_close(current_winid_for_job, true)
+      end
+    end
+  end
+end
+
+---Runs the exit cleanup of the tracked terminal when its job already ended but the cleanup that on_exit schedules has
+---not run yet. An open or a toggle in that gap must not show or focus the dead terminal, so each one calls this first.
+local function forget_ended_terminal()
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) and job_ended(bufnr) then
+    forget_exited_job(jobid, job_auto_close)
+  end
+end
+
+---Tracks a terminal that this provider started but lost track of, for example after a module reload. A window
+---may or may not show it.
+---@return boolean adopted
+local function adopt_existing_terminal()
+  local buf = owned.find(OWNED_MARK)
+  if not buf then
+    return false
+  end
+  local win = nil
+  for _, other in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_buf(other) == buf then
+      win = other
+      break
+    end
+  end
+  bufnr, winid, jobid = buf, win, vim.bo[buf].channel
+  job_auto_close = config.auto_close
+  local adopted_jobid = jobid
+  -- The job's on_exit runs in the module copy that started it, for example the one before a reload.
+  -- Clearing the group first keeps one handler per buffer, however many reloads adopt it.
+  local group = vim.api.nvim_create_augroup("ClaudeCodeNativeAdopted", { clear = false })
+  vim.api.nvim_clear_autocmds({ group = group, buffer = buf })
+  vim.api.nvim_create_autocmd("TermClose", {
+    group = group,
+    buffer = buf,
+    once = true,
+    callback = function()
+      vim.schedule(function()
+        forget_exited_job(adopted_jobid, config.auto_close)
+      end)
+    end,
+  })
+  logger.debug("terminal", "Recovered existing Claude terminal in buffer", buf, "window", win)
+  return true
+end
+
+---Stops a Claude that the snacks provider started before a reload. The provider choice changed since, so nothing
+---controls that Claude, and it would run beside the one that this provider starts.
+local function stop_snacks_terminal()
+  if owned.stop_other(owned.SNACKS_MARK, "snacks") then
+    vim.notify(
+      "Stopped the Claude that the snacks provider started, because the native provider is in use.",
+      vim.log.levels.WARN
+    )
+  end
+end
+
+-- Defined below. The safeguard in open_terminal shows a hidden terminal with it.
+local show_hidden_terminal
+-- Defined below. A start runs the close that an autocmd of it asked for.
+local close_terminal
+
+---The start of Claude, from the split to the state that it records. open_terminal runs it.
+local function start_terminal(cmd_string, env_table, effective_config, focus)
   local original_win = vim.api.nvim_get_current_win()
   local width = math.floor(vim.o.columns * effective_config.split_width_percentage)
   local full_height = vim.o.lines
@@ -77,71 +193,96 @@ local function open_terminal(cmd_string, env_table, effective_config, focus)
   local new_winid = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_height(new_winid, full_height)
 
-  vim.api.nvim_win_call(new_winid, function()
-    vim.cmd("enew")
-  end)
+  -- Another plugin's autocmd can swap a different buffer into the split, so the code below uses this number.
+  local new_bufnr = vim.api.nvim_create_buf(true, false)
+  -- Marked before termopen, so an open() from a TermOpen autocmd adopts this terminal instead of starting another.
+  vim.b[new_bufnr][OWNED_MARK] = true
+  -- Hidden when its window closes, as soon as it has one. An autocmd of the start can close the split, and with
+  -- 'nohidden' that would unload a buffer that is not bufhidden=hide. Before termopen, Neovim loads it again, and on
+  -- 0.8 its term:// reader starts a second terminal in it. In TermOpen, the unload ends Claude.
+  vim.bo[new_bufnr].bufhidden = "hide"
+  utils.win_set_buf_in_split(new_winid, new_bufnr)
 
   -- Shell-aware split + leading-tilde expansion so quoted args and "~/..."
   -- paths survive, while no shell touches bracketed model aliases like
   -- "opus[1m]" (see utils.parse_command).
   local term_cmd_arg = utils.parse_command(cmd_string)
 
-  jobid = vim.fn.termopen(term_cmd_arg, {
+  local termopen_opts = {
     env = env_table,
     cwd = effective_config.cwd,
     on_exit = function(job_id, _, _)
       vim.schedule(function()
-        if job_id == jobid then
-          logger.debug("terminal", "Terminal process exited, cleaning up")
-
-          -- Ensure we are operating on the correct window and buffer before closing
-          local current_winid_for_job = winid
-          local current_bufnr_for_job = bufnr
-
-          cleanup_state() -- Clear our managed state first
-
-          if not effective_config.auto_close then
-            return
-          end
-
-          if current_winid_for_job and vim.api.nvim_win_is_valid(current_winid_for_job) then
-            if current_bufnr_for_job and vim.api.nvim_buf_is_valid(current_bufnr_for_job) then
-              -- Optional: Check if the window still holds the same terminal buffer
-              if vim.api.nvim_win_get_buf(current_winid_for_job) == current_bufnr_for_job then
-                vim.api.nvim_win_close(current_winid_for_job, true)
-              end
-            else
-              -- Buffer is invalid, but window might still be there (e.g. if user changed buffer in term window)
-              -- Still try to close the window we tracked.
-              vim.api.nvim_win_close(current_winid_for_job, true)
-            end
-          end
+        -- The session is over. With auto_close = false the buffer stays visible, and an open() must not adopt it.
+        if vim.api.nvim_buf_is_valid(new_bufnr) then
+          vim.b[new_bufnr][OWNED_MARK] = nil
         end
+        forget_exited_job(job_id, effective_config.auto_close)
       end)
     end,
-  })
-
-  if not jobid or jobid == 0 then
-    vim.notify("Failed to open native terminal.", vim.log.levels.ERROR)
-    vim.api.nvim_win_close(new_winid, true)
-    vim.api.nvim_set_current_win(original_win)
-    cleanup_state()
-    return false
+  }
+  -- pcall runs inside the callback because nvim_buf_call rewraps a raised error with a stack traceback.
+  local started, termopen_result = false, "Its buffer was deleted before termopen ran."
+  if vim.api.nvim_buf_is_valid(new_bufnr) then
+    vim.api.nvim_buf_call(new_bufnr, function()
+      started, termopen_result = pcall(vim.fn.termopen, term_cmd_arg, termopen_opts)
+    end)
   end
 
+  -- termopen raises for a command that is not executable, and returns 0 or -1 instead when errors are silenced.
+  local failure = nil
+  if not started then
+    failure = " " .. tostring(termopen_result)
+  elseif termopen_result <= 0 then
+    failure = ""
+  elseif not vim.api.nvim_buf_is_valid(new_bufnr) then
+    -- A TermOpen autocmd wiped the buffer. The wipe also stopped the job.
+    failure = " Its buffer was deleted after termopen started."
+  end
+
+  if failure then
+    vim.notify("Failed to open native terminal." .. failure, vim.log.levels.ERROR)
+    -- Wiping the buffer closes the split, unless an autocmd swapped another buffer into it first.
+    if vim.api.nvim_win_is_valid(new_winid) then
+      vim.api.nvim_win_close(new_winid, true)
+    end
+    vim.api.nvim_set_current_win(original_win)
+    if vim.api.nvim_buf_is_valid(new_bufnr) then
+      vim.api.nvim_buf_delete(new_bufnr, { force = true })
+    end
+    cleanup_state()
+    return
+  end
+
+  jobid = termopen_result
+  job_started_at = vim.loop.hrtime()
+  -- An autocmd of the start can close the split. A focus_toggle from a BufEnter or TermOpen autocmd adopts this
+  -- terminal while it starts and hides its focused window, for example. Claude then runs in no window, like any hidden
+  -- terminal, and the next toggle shows it.
+  if vim.api.nvim_win_is_valid(new_winid) and vim.api.nvim_win_get_buf(new_winid) ~= new_bufnr then
+    utils.win_set_buf_in_split(new_winid, new_bufnr)
+  end
   winid = new_winid
-  bufnr = vim.api.nvim_get_current_buf()
+  bufnr = new_bufnr
+  -- A later autocmd of the start can show the terminal in another window. Look for the window that shows it now.
+  is_valid()
+  job_auto_close = effective_config.auto_close
+  -- Again, after the autocmds of the start: one of them can have changed it (to wipe, for example), and a hide must keep
+  -- the job.
   vim.bo[bufnr].bufhidden = "hide"
+  utils.map_terminal_suspend(bufnr)
+  vim.bo[bufnr].filetype = "claudecode"
   -- buftype=terminal is set by termopen
 
-  if focus then
+  if focus and winid then
     -- Focus the terminal: switch to terminal window and enter insert mode
     vim.api.nvim_set_current_win(winid)
     if effective_config.auto_insert ~= false then
       vim.cmd("startinsert")
     end
-  else
-    -- Preserve user context: return to the window they were in before terminal creation
+  elseif vim.api.nvim_win_is_valid(original_win) then
+    -- Preserve user context: return to the window they were in before terminal creation. A BufLeave autocmd that wiped
+    -- the user's file has closed it, and the terminal stays hidden then.
     vim.api.nvim_set_current_win(original_win)
   end
 
@@ -149,17 +290,94 @@ local function open_terminal(cmd_string, env_table, effective_config, focus)
     vim.notify("Native terminal opened. Press Ctrl-\\ Ctrl-N to return to Normal mode.", vim.log.levels.INFO)
     tip_shown = true
   end
-  return true
 end
 
-local function close_terminal()
-  if is_valid() then
-    -- Closing the window should trigger on_exit of the job if the process is still running,
-    -- which then calls cleanup_state.
-    -- If the job already exited, on_exit would have cleaned up.
-    -- This direct close is for user-initiated close.
-    vim.api.nvim_win_close(winid, true)
-    cleanup_state() -- Cleanup after explicit close
+local function open_terminal(cmd_string, env_table, effective_config, focus)
+  focus = utils.normalize_focus(focus)
+  -- A start runs, and one of its autocmds called an entry before Claude had a buffer with a mark (WinLeave, WinNew or
+  -- WinEnter of the split, BufNew or BufAdd of the new buffer). The start makes Claude, and a second start would run
+  -- beside it.
+  if starting then
+    return
+  end
+  -- The stop waits for the job to exit, which runs scheduled callbacks. An open() among them starts Claude, and a
+  -- toggle may hide it again. The check below finds that terminal.
+  stop_snacks_terminal()
+
+  if is_valid() then -- Should not happen if called correctly, but as a safeguard
+    if not winid then
+      -- A callback hid the terminal after it started
+      show_hidden_terminal(effective_config, focus)
+    elseif focus then
+      -- Focus existing terminal: switch to terminal window and enter insert mode
+      vim.api.nvim_set_current_win(winid)
+      if effective_config.auto_insert ~= false then
+        vim.cmd("startinsert")
+      end
+    end
+    -- If focus=false, preserve user context by staying in current window
+    return
+  end
+
+  starting = true
+  -- pcall, so that an error of the start cannot leave the flag set, which would defer every close.
+  local started, start_error = pcall(start_terminal, cmd_string, env_table, effective_config, focus)
+  starting = false
+  local close_requested = close_after_start
+  close_after_start = false
+  if close_requested then
+    -- Also when the start raised: the job may run and be tracked then, and the close was asked for.
+    local closed, close_error = pcall(close_terminal)
+    if started and not closed then
+      error(close_error, 0)
+    end
+  end
+  if not started then
+    error(start_error, 0)
+  end
+end
+
+function close_terminal()
+  if not is_valid() and not adopt_existing_terminal() then
+    -- A Claude that the other provider started before a reload runs on, and nothing else stops it.
+    stop_snacks_terminal()
+    return
+  end
+  local closing_bufnr, closing_jobid = bufnr, jobid
+  local closing_young = owned.is_young(job_started_at)
+  cleanup_state()
+  -- The wait below runs scheduled callbacks. An open() among them must start a new terminal, not adopt this one.
+  vim.b[closing_bufnr][OWNED_MARK] = nil
+
+  -- bufhidden=hide keeps the job running when only the window closes, so stop the job and delete the buffer.
+  -- That closes its windows except the last one. Deleting a terminal buffer while a write to its job is pending hangs
+  -- Neovim (neovim/neovim#42508), so the delete waits for TermClose. The wait runs the event loop. A job that reads
+  -- its input, like Claude, takes the pending writes there and exits. A job that stopped reading (for example `yes`,
+  -- or `cat` after a large multi-line send) keeps them pending, the wait times out, and Neovim can still hang. This
+  -- code does not prevent that. For a job that ignores SIGHUP, the buffer is deleted after the timeout and Neovim
+  -- kills the job later.
+  local exited = false
+  vim.api.nvim_create_autocmd("TermClose", {
+    buffer = closing_bufnr,
+    once = true,
+    callback = function()
+      exited = true
+    end,
+  })
+  -- A close of a young job waits for its child to run exec: see owned.wait_for_exec.
+  if closing_young then
+    owned.wait_for_exec(closing_jobid)
+  end
+  -- jobstop returns 0 for a job that already exited, for example when close runs from a TermClose autocmd.
+  -- TermClose has fired then, so waiting for it would block for the full timeout.
+  if vim.fn.jobstop(closing_jobid) == 1 then
+    -- A user's TermClose autocmd can delete the buffer first, and that also removes this buffer-local autocmd.
+    vim.wait(1000, function()
+      return exited or not vim.api.nvim_buf_is_valid(closing_bufnr)
+    end, 10)
+  end
+  if vim.api.nvim_buf_is_valid(closing_bufnr) then
+    vim.api.nvim_buf_delete(closing_bufnr, { force = true })
   end
 end
 
@@ -195,6 +413,29 @@ end
 local function hide_terminal()
   -- Hide the terminal window but keep the buffer and job alive
   if bufnr and vim.api.nvim_buf_is_valid(bufnr) and winid and vim.api.nvim_win_is_valid(winid) then
+    -- The only window cannot close (E444). Claude stays where it is.
+    if is_last_window(winid) then
+      logger.debug("terminal", "Terminal window is the last window, not hiding it")
+      return
+    end
+    -- An autocmd of yours can have changed bufhidden since the start (a TermEnter autocmd that sets wipe, for one), and
+    -- closing the window would then end Claude. So a hide sets it again, and only then: a write of the same value fires
+    -- OptionSet too.
+    if vim.bo[bufnr].bufhidden ~= "hide" then
+      local hiding_winid = winid
+      vim.bo[bufnr].bufhidden = "hide"
+      -- OptionSet fires inside the write, and an autocmd of it can have ended, hidden or shown the terminal, or shown a
+      -- file of yours in its window. Then winid is gone, names another window, or shows another buffer, and there is no
+      -- window of this hide left to close.
+      if
+        winid ~= hiding_winid
+        or not vim.api.nvim_win_is_valid(winid)
+        or vim.api.nvim_win_get_buf(winid) ~= bufnr
+        or is_last_window(winid)
+      then
+        return
+      end
+    end
     -- Close the window - this preserves the buffer and job
     vim.api.nvim_win_close(winid, false)
     winid = nil -- Clear window reference
@@ -203,7 +444,7 @@ local function hide_terminal()
   end
 end
 
-local function show_hidden_terminal(effective_config, focus)
+function show_hidden_terminal(effective_config, focus)
   -- Show an existing hidden terminal buffer in a new window
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
     return false
@@ -218,6 +459,8 @@ local function show_hidden_terminal(effective_config, focus)
   end
 
   local original_win = vim.api.nvim_get_current_win()
+  -- Read before the vsplit and the swap, whose autocmds can close Claude, and that clears `bufnr`.
+  local terminal_buf = bufnr
 
   -- Create a new window for the existing buffer
   local width = math.floor(vim.o.columns * effective_config.split_width_percentage)
@@ -235,7 +478,15 @@ local function show_hidden_terminal(effective_config, focus)
   vim.api.nvim_win_set_height(new_winid, full_height)
 
   -- Set the existing buffer in the new window
-  vim.api.nvim_win_set_buf(new_winid, bufnr)
+  if not utils.win_set_buf_in_split(new_winid, terminal_buf) then
+    -- A BufLeave autocmd of the user's closed the split, wiped the terminal's buffer or closed Claude, so nothing
+    -- shows. The terminal stays hidden, or is gone when its buffer is gone. Nothing is logged. Without focus, the
+    -- cursor goes back to the window it was in, as after a show, unless that autocmd closed it.
+    if not focus and vim.api.nvim_win_is_valid(original_win) then
+      vim.api.nvim_set_current_win(original_win)
+    end
+    return false
+  end
   winid = new_winid
 
   if focus then
@@ -253,26 +504,17 @@ local function show_hidden_terminal(effective_config, focus)
   return true
 end
 
-local function find_existing_claude_terminal()
-  local buffers = vim.api.nvim_list_bufs()
-  for _, buf in ipairs(buffers) do
-    if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_option(buf, "buftype") == "terminal" then
-      -- Check if this is a Claude Code terminal by examining the buffer name or terminal job
-      local buf_name = vim.api.nvim_buf_get_name(buf)
-      -- Terminal buffers often have names like "term://..." that include the command
-      if buf_name:match("claude") then
-        -- Additional check: see if there's a window displaying this buffer
-        local windows = vim.api.nvim_list_wins()
-        for _, win in ipairs(windows) do
-          if vim.api.nvim_win_get_buf(win) == buf then
-            logger.debug("terminal", "Found existing Claude terminal in buffer", buf, "window", win)
-            return buf, win
-          end
-        end
-      end
+---Focuses an adopted terminal, or shows it when no window displays it (it was hidden when the module reloaded).
+---@param effective_config table
+---@param focus boolean
+local function focus_adopted(effective_config, focus)
+  if winid then
+    if focus then
+      focus_terminal()
     end
+  else
+    show_hidden_terminal(effective_config, focus)
   end
-  return nil, nil
 end
 
 ---Setup the terminal module
@@ -287,6 +529,7 @@ end
 --- @param focus boolean|nil
 function M.open(cmd_string, env_table, effective_config, focus)
   focus = utils.normalize_focus(focus)
+  forget_ended_terminal()
 
   if is_valid() then
     -- Check if terminal exists but is hidden (no window)
@@ -300,27 +543,20 @@ function M.open(cmd_string, env_table, effective_config, focus)
       end
     end
   else
-    -- Check if there's an existing Claude terminal we lost track of
-    local existing_buf, existing_win = find_existing_claude_terminal()
-    if existing_buf and existing_win then
-      -- Recover the existing terminal
-      bufnr = existing_buf
-      winid = existing_win
-      -- Note: We can't recover the job ID easily, but it's less critical
-      logger.debug("terminal", "Recovered existing Claude terminal")
-      if focus then
-        focus_terminal() -- Focus recovered terminal
-      end
-      -- If focus=false, preserve user context by staying in current window
+    if adopt_existing_terminal() then
+      -- Focus the recovered terminal, or show it when it is hidden. If focus=false, preserve user context.
+      focus_adopted(effective_config, focus)
     else
-      if not open_terminal(cmd_string, env_table, effective_config, focus) then
-        vim.notify("Failed to open Claude terminal using native fallback.", vim.log.levels.ERROR)
-      end
+      open_terminal(cmd_string, env_table, effective_config, focus)
     end
   end
 end
 
 function M.close()
+  if starting then
+    close_after_start = true
+    return
+  end
   close_terminal()
 end
 
@@ -329,6 +565,7 @@ end
 ---@param env_table table
 ---@param effective_config ClaudeCodeTerminalConfig
 function M.simple_toggle(cmd_string, env_table, effective_config)
+  forget_ended_terminal()
   -- Check if we have a valid terminal buffer (process running)
   local has_buffer = bufnr and vim.api.nvim_buf_is_valid(bufnr)
   local is_visible = has_buffer and is_terminal_visible()
@@ -340,25 +577,18 @@ function M.simple_toggle(cmd_string, env_table, effective_config)
     -- Terminal is not visible
     if has_buffer then
       -- Terminal process exists but is hidden, show it
+      -- A false return shows nothing. The terminal stays hidden, or is gone when a BufLeave autocmd wiped its buffer
+      -- or closed Claude, and the next toggle then starts a new one. Neither the show nor this toggle logs anything.
       if show_hidden_terminal(effective_config, true) then
         logger.debug("terminal", "Showing hidden terminal")
-      else
-        logger.error("terminal", "Failed to show hidden terminal")
       end
     else
       -- No terminal process exists, check if there's an existing one we lost track of
-      local existing_buf, existing_win = find_existing_claude_terminal()
-      if existing_buf and existing_win then
-        -- Recover the existing terminal
-        bufnr = existing_buf
-        winid = existing_win
-        logger.debug("terminal", "Recovered existing Claude terminal")
-        focus_terminal()
+      if adopt_existing_terminal() then
+        focus_adopted(effective_config, true)
       else
         -- No existing terminal found, create a new one
-        if not open_terminal(cmd_string, env_table, effective_config) then
-          vim.notify("Failed to open Claude terminal using native fallback (simple_toggle).", vim.log.levels.ERROR)
-        end
+        open_terminal(cmd_string, env_table, effective_config)
       end
     end
   end
@@ -369,6 +599,7 @@ end
 ---@param env_table table
 ---@param effective_config ClaudeCodeTerminalConfig
 function M.focus_toggle(cmd_string, env_table, effective_config)
+  forget_ended_terminal()
   -- Check if we have a valid terminal buffer (process running)
   local has_buffer = bufnr and vim.api.nvim_buf_is_valid(bufnr)
   local is_visible = has_buffer and is_terminal_visible()
@@ -387,24 +618,21 @@ function M.focus_toggle(cmd_string, env_table, effective_config)
       end
     else
       -- Terminal process exists but is hidden, show it
+      -- A false return shows nothing. The terminal stays hidden, or is gone when a BufLeave autocmd wiped its buffer
+      -- or closed Claude, and the next toggle then starts a new one. Neither the show nor this toggle logs anything.
       if show_hidden_terminal(effective_config, true) then
         logger.debug("terminal", "Showing hidden terminal")
-      else
-        logger.error("terminal", "Failed to show hidden terminal")
       end
     end
   else
     -- No terminal process exists, check if there's an existing one we lost track of
-    local existing_buf, existing_win = find_existing_claude_terminal()
-    if existing_buf and existing_win then
-      -- Recover the existing terminal
-      bufnr = existing_buf
-      winid = existing_win
-      logger.debug("terminal", "Recovered existing Claude terminal")
-
+    if adopt_existing_terminal() then
       -- Check if we're currently in this recovered terminal
       local current_win_id = vim.api.nvim_get_current_win()
-      if existing_win == current_win_id then
+      if not winid then
+        -- The recovered terminal is hidden, show it
+        show_hidden_terminal(effective_config, true)
+      elseif winid == current_win_id then
         -- We're in the recovered terminal, hide it
         hide_terminal()
       else
@@ -413,9 +641,7 @@ function M.focus_toggle(cmd_string, env_table, effective_config)
       end
     else
       -- No existing terminal found, create a new one
-      if not open_terminal(cmd_string, env_table, effective_config) then
-        vim.notify("Failed to open Claude terminal using native fallback (focus_toggle).", vim.log.levels.ERROR)
-      end
+      open_terminal(cmd_string, env_table, effective_config)
     end
   end
 end
@@ -430,7 +656,13 @@ end
 
 --- @return number|nil
 function M.get_active_bufnr()
-  if is_valid() then
+  -- After a reload this copy tracks nothing, while the Claude that the earlier copy started still runs.
+  if not adoption_checked and not is_valid() then
+    adoption_checked = true
+    adopt_existing_terminal()
+  end
+  -- A terminal whose job ended is not active, even before the exit cleanup that on_exit schedules has run.
+  if is_valid() and not job_ended(bufnr) then
     return bufnr
   end
   return nil

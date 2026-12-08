@@ -59,6 +59,13 @@ if _G.spy == nil then
   }
 end
 
+---A function, or a value whose metatable has a `__call` function, as Neovim's vim.wait accepts. Neovim reads the real
+---metatable even when `__metatable` hides it, so this uses `debug.getmetatable`.
+local function is_callable(value)
+  local metatable = debug.getmetatable(value)
+  return type(value) == "function" or (type(metatable) == "table" and type(metatable.__call) == "function")
+end
+
 local vim = {
   _buffers = {},
   _windows = { [1000] = { buf = 1, width = 80 } }, -- winid -> { buf, width, cursor, config }
@@ -137,6 +144,13 @@ local vim = {
 
       local lines = vim._buffers[bufnr].lines or {}
       local result = {}
+      -- Negative indexes count from the end, as in Neovim: end_line = -1 means through the last line.
+      if start < 0 then
+        start = #lines + 1 + start
+      end
+      if end_line < 0 then
+        end_line = #lines + 1 + end_line
+      end
 
       for i = start + 1, end_line do
         table.insert(result, lines[i] or "")
@@ -150,7 +164,11 @@ local vim = {
         return nil
       end
 
-      return vim._buffers[bufnr].options and vim._buffers[bufnr].options[name] or nil
+      local options = vim._buffers[bufnr].options
+      if not options then
+        return nil
+      end
+      return options[name]
     end,
 
     nvim_buf_delete = function(bufnr, opts)
@@ -202,7 +220,8 @@ local vim = {
       vim._buffers[bufnr] = {
         name = "",
         lines = {},
-        options = {},
+        -- As in Neovim, a scratch buffer is 'buftype' nofile and any other buffer is a file buffer.
+        options = { buftype = scratch and "nofile" or "", fileformat = "unix", fileencoding = "", bomb = false },
         listed = listed,
         scratch = scratch,
       }
@@ -213,7 +232,11 @@ local vim = {
       if not vim._buffers[bufnr] then
         vim._buffers[bufnr] = { lines = {}, options = {} }
       end
-      vim._buffers[bufnr].lines = replacement or {}
+      if (vim._buffers[bufnr].options or {}).modifiable == false then
+        error("Vim:E21: Cannot make changes, 'modifiable' is off")
+      end
+      -- A Neovim buffer always has at least one line.
+      vim._buffers[bufnr].lines = (replacement and #replacement > 0) and replacement or { "" }
     end,
 
     nvim_buf_set_option = function(bufnr, name, value)
@@ -231,8 +254,8 @@ local vim = {
     end,
 
     nvim_buf_is_loaded = function(bufnr)
-      -- In our mock, all valid buffers are considered loaded
-      return vim._buffers[bufnr] ~= nil
+      -- Every buffer is loaded, except one that bufadd() created and bufload() has not loaded yet, as in Neovim.
+      return vim._buffers[bufnr] ~= nil and vim._buffers[bufnr].unloaded ~= true
     end,
 
     nvim_list_bufs = function()
@@ -245,9 +268,16 @@ local vim = {
     end,
 
     nvim_buf_call = function(bufnr, callback)
-      -- Mock implementation - just call the callback
+      -- Mock implementation - just call the callback. It also names the buffer for the calls that act on the current one.
       if vim._buffers[bufnr] then
-        return callback()
+        local outer = vim._buf_call_target
+        vim._buf_call_target = bufnr
+        local ok, result = pcall(callback)
+        vim._buf_call_target = outer
+        if not ok then
+          error(result, 0)
+        end
+        return result
       end
       error("Invalid buffer id: " .. tostring(bufnr))
     end,
@@ -293,12 +323,20 @@ local vim = {
     end,
 
     nvim_list_wins = function()
-      -- Return a list of window IDs for the current tab
+      -- As in Neovim, the windows of every tab, in tab order.
       local wins = {}
-      local list = vim._tab_windows[vim._current_tabpage] or {}
-      for _, winid in ipairs(list) do
-        if vim._windows[winid] then
-          table.insert(wins, winid)
+      local tabs = {}
+      for tab in pairs(vim._tab_windows) do
+        if vim._tabs[tab] then
+          tabs[#tabs + 1] = tab
+        end
+      end
+      table.sort(tabs)
+      for _, tab in ipairs(tabs) do
+        for _, winid in ipairs(vim._tab_windows[tab]) do
+          if vim._windows[winid] then
+            table.insert(wins, winid)
+          end
         end
       end
       if #wins == 0 then
@@ -376,12 +414,9 @@ local vim = {
       end
     end,
 
-    nvim_win_call = function(winid, callback)
-      -- Mock implementation - just call the callback
-      if vim._windows[winid] then
-        return callback()
-      end
-      error("Invalid window id: " .. tostring(winid))
+    nvim_win_call = function(_, callback)
+      -- Mock implementation - just call the callback. nvim_set_current_win accepts every id here, and so does this.
+      return callback()
     end,
 
     nvim_win_get_config = function(winid)
@@ -421,6 +456,10 @@ local vim = {
 
     nvim_win_get_width = function(winid)
       return (vim._windows[winid] and vim._windows[winid].width) or 80
+    end,
+
+    nvim_win_get_height = function(winid)
+      return (vim._windows[winid] and vim._windows[winid].height) or 24
     end,
 
     nvim_get_current_tabpage = function()
@@ -531,6 +570,37 @@ local vim = {
       return 12345
     end,
 
+    maparg = function()
+      return {}
+    end,
+
+    -- The mock keeps no split tree, so a tab's tiled windows form one row.
+    winlayout = function(tabnr)
+      local leaves = {}
+      for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabnr or 0)) do
+        if (vim.api.nvim_win_get_config(win).relative or "") == "" then
+          leaves[#leaves + 1] = { "leaf", win }
+        end
+      end
+      if #leaves == 1 then
+        return leaves[1]
+      end
+      return { "row", leaves }
+    end,
+
+    -- Every code point is one cell wide here. Real Neovim gives most CJK characters two.
+    strdisplaywidth = function(text)
+      return select(2, text:gsub("[^\128-\191]", ""))
+    end,
+
+    strcharpart = function(text, start, len)
+      local chars = {}
+      for char in text:gmatch("[^\128-\191][\128-\191]*") do
+        table.insert(chars, char)
+      end
+      return table.concat(chars, "", start + 1, math.min(start + len, #chars))
+    end,
+
     expand = function(path)
       return path:gsub("~", "/home/user")
     end,
@@ -554,8 +624,57 @@ local vim = {
       return -1
     end,
 
+    bufadd = function(name)
+      local existing = vim.fn.bufnr(name)
+      if existing ~= -1 then
+        return existing
+      end
+      local bufnr = vim.api.nvim_create_buf(false, false)
+      vim.api.nvim_buf_set_name(bufnr, name)
+      vim._buffers[bufnr].unloaded = true
+      return bufnr
+    end,
+
+    -- Reads the file into a buffer that has no lines yet, as loading it would.
+    bufload = function(bufnr)
+      local buf = vim._buffers[bufnr]
+      if buf then
+        buf.unloaded = nil
+      end
+      if not buf or #buf.lines > 0 then
+        return
+      end
+      local file = io.open(buf.name, "rb")
+      if not file then
+        return
+      end
+      local text = file:read("*a")
+      file:close()
+      buf.lines = vim.split((text:gsub("\n$", "")), "\n", { plain = true })
+      buf.options = buf.options or {}
+      buf.options.eol = text:sub(-1) == "\n"
+    end,
+
     buflisted = function(bufnr)
       return vim._buffers[bufnr] and vim._buffers[bufnr].listed and 1 or 0
+    end,
+
+    bufexists = function(buf)
+      if type(buf) == "number" then
+        return vim._buffers[buf] and 1 or 0
+      end
+      return vim.fn.bufnr(buf) ~= -1 and 1 or 0
+    end,
+
+    isdirectory = function(path)
+      local file = io.open(path, "r")
+      if not file then
+        return 0
+      end
+      -- Opening a directory works on Linux and macOS, and reading it fails with EISDIR.
+      local _, _, errno = file:read(1)
+      file:close()
+      return errno == 21 and 1 or 0
     end,
 
     mkdir = function(path, flags)
@@ -583,9 +702,33 @@ local vim = {
       return "/home/user/project"
     end,
 
+    simplify = function(path)
+      return path
+    end,
+
+    --- Mock of wordcount() for the buffer that nvim_buf_call named, else buffer 1. Every line counts its bytes and a line
+    --- break. A buffer with `empty = true` stands for Neovim's "--No lines in buffer--": its lines are { "" }, as
+    --- nvim_buf_get_lines returns them, and it counts 0 bytes.
+    wordcount = function()
+      local buffer = vim._buffers[vim._buf_call_target or 1]
+      local bytes = 0
+      if buffer and not buffer.empty then
+        for _, line in ipairs(buffer.lines or {}) do
+          bytes = bytes + #line + 1
+        end
+      end
+      return { bytes = bytes }
+    end,
+
     fnamemodify = function(path, modifier)
       if modifier == ":t" then
         return path:match("([^/]+)$") or path
+      end
+      if modifier == ":h" then
+        return path:match("^(.+)/[^/]*$") or (path:sub(1, 1) == "/" and "/" or ".")
+      end
+      if modifier == ":p" and path:sub(1, 1) ~= "/" then
+        return vim.fn.getcwd() .. "/" .. path
       end
       return path
     end,
@@ -627,7 +770,8 @@ local vim = {
     end,
   },
 
-  cmd = function(command)
+  -- Callable with a command string, and indexable by command name (`vim.cmd.edit(path)`), as in Neovim.
+  cmd = require("tests.helpers.ex_command")(function(command)
     -- Store the last command for test assertions.
     vim._last_command = command
     -- Implement minimal behavior for essential commands
@@ -657,13 +801,13 @@ local vim = {
       vim._tab_windows[new_tab] = { winid }
       vim._current_window = winid
     elseif command:match("vsplit") then
-      -- Split current window vertically; new window shows same buffer
+      -- Split current window vertically; new window shows same buffer and, sharing its row, has its height
       local cur = vim._current_window
       local curtab = vim._current_tabpage
       local bufnr = vim._windows[cur] and vim._windows[cur].buf or 1
       local winid = vim._next_winid
       vim._next_winid = vim._next_winid + 1
-      vim._windows[winid] = { buf = bufnr, width = 80 }
+      vim._windows[winid] = { buf = bufnr, width = 80, height = vim._windows[cur] and vim._windows[cur].height }
       vim._win_tab[winid] = curtab
       local list = vim._tab_windows[curtab] or {}
       table.insert(list, winid)
@@ -686,6 +830,8 @@ local vim = {
       local path = command:sub(6)
       -- Remove surrounding quotes if any
       path = path:gsub("^'", ""):gsub("'$", "")
+      -- Undo the mock's fnameescape(), which escapes only spaces. A literal backslash stays.
+      path = path:gsub("\\ ", " ")
       -- Find or create buffer for this path
       local bufnr = -1
       for id, b in pairs(vim._buffers) do
@@ -718,16 +864,16 @@ local vim = {
       end
       vim.api.nvim_win_set_buf(vim._current_window, bufnr)
     elseif command:match("^tabclose") then
-      -- Close current tab: remove all its windows and switch to the lowest-numbered remaining tab
-      local curtab = vim._current_tabpage
-      local wins = vim._tab_windows[curtab] or {}
+      local closing_tab = tonumber(command:match("^tabclose%s+(%d+)")) or vim._current_tabpage
+      local closes_current = closing_tab == vim._current_tabpage
+      local wins = vim._tab_windows[closing_tab] or {}
       for _, w in ipairs(wins) do
         if vim._windows[w] then
           vim.api.nvim_win_close(w, true)
         end
       end
-      vim._tab_windows[curtab] = nil
-      vim._tabs[curtab] = nil
+      vim._tab_windows[closing_tab] = nil
+      vim._tabs[closing_tab] = nil
       -- switch to lowest-numbered existing tab
       local new_cur = nil
       for t, _ in pairs(vim._tabs) do
@@ -735,7 +881,7 @@ local vim = {
           new_cur = t
         end
       end
-      if not new_cur then
+      if closes_current and not new_cur then
         -- recreate a default tab and window
         vim._tabs[1] = true
         local bufnr = vim.api.nvim_create_buf(true, false)
@@ -747,7 +893,7 @@ local vim = {
         vim._tab_windows[1] = { winid }
         vim._current_window = winid
         vim._current_tabpage = 1
-      else
+      elseif closes_current then
         vim._current_tabpage = new_cur
         local list = vim._tab_windows[new_cur]
         if list and #list > 0 then
@@ -757,7 +903,7 @@ local vim = {
     else
       -- other commands (wincmd etc.) are recorded but not simulated
     end
-  end,
+  end),
 
   json = {
     encode = function(data)
@@ -804,17 +950,19 @@ local vim = {
 
   -- Additional missing vim functions
   wait = function(timeout, condition, interval, fast_only)
-    -- Optimized mock implementation for faster test execution
-    local start_time = os.clock()
-    interval = interval or 10 -- Reduced from 200ms to 10ms for faster polling
-    timeout = timeout or 1000
+    assert(tonumber(timeout), "vim.wait: timeout must be a number")
+    assert(condition == nil or is_callable(condition), "vim.wait: condition must be callable")
+    assert(interval == nil or tonumber(interval), "vim.wait: interval must be a number")
+    timeout = tonumber(timeout)
+    interval = tonumber(interval) or 10
+    assert(timeout >= 0, "vim.wait: timeout must be >= 0")
+    assert(interval >= 0, "vim.wait: interval must be >= 0")
 
-    while (os.clock() - start_time) * 1000 < timeout do
+    local polls = math.floor(timeout / math.max(interval, 1)) + 1
+    for _ = 1, polls do
       if condition and condition() then
         return true
       end
-      -- Add a small sleep to prevent busy-waiting and reduce CPU usage
-      os.execute("sleep 0.001") -- 1ms sleep
     end
 
     return false
@@ -851,6 +999,19 @@ local vim = {
       end
     end
     return result
+  end,
+
+  -- A table with only number keys is a list. Like Neovim, an empty table is a list too.
+  tbl_islist = function(t)
+    if type(t) ~= "table" then
+      return false
+    end
+    for key in pairs(t) do
+      if type(key) ~= "number" then
+        return false
+      end
+    end
+    return true
   end,
 
   -- Add tbl_extend function for compatibility
@@ -912,6 +1073,26 @@ local vim = {
     end
 
     return copy
+  end,
+
+  deep_equal = function(a, b)
+    if a == b then
+      return true
+    end
+    if type(a) ~= "table" or type(b) ~= "table" then
+      return false
+    end
+    for k, v in pairs(a) do
+      if not vim.deep_equal(v, b[k]) then
+        return false
+      end
+    end
+    for k in pairs(b) do
+      if a[k] == nil then
+        return false
+      end
+    end
+    return true
   end,
 
   --- Mock implementation of vim.diff using a simple LCS-based diff algorithm.
@@ -1083,7 +1264,13 @@ local vim = {
   --- Stub for the `vim.loop` module.
   --- Provides minimal implementations for TCP and timer functionalities
   --- required by some plugin tests.
+  -- The command line at 80 columns with 'ruler' and 'showcmd' on. A longer message stops at "Press ENTER".
+  v = { echospace = 68 },
+
   loop = {
+    hrtime = function()
+      return 0
+    end,
     new_tcp = function()
       return {
         bind = function(self, host, port)
@@ -1104,6 +1291,9 @@ local vim = {
             callback()
           end
           return true
+        end,
+        get_write_queue_size = function(self)
+          return 0
         end,
         close = function(self)
           return true
@@ -1126,9 +1316,44 @@ local vim = {
         end,
       }
     end,
+    -- Check handles run a callback right after the poll phase of a loop iteration, and idle handles keep that poll from
+    -- waiting. The mock never runs them.
+    new_idle = function()
+      return {
+        start = function(self, callback)
+          return true
+        end,
+        stop = function(self)
+          return true
+        end,
+        close = function(self)
+          return true
+        end,
+        is_closing = function(self)
+          return false
+        end,
+      }
+    end,
+    new_check = function()
+      return {
+        start = function(self, callback)
+          return true
+        end,
+        stop = function(self)
+          return true
+        end,
+        close = function(self)
+          return true
+        end,
+        is_closing = function(self)
+          return false
+        end,
+      }
+    end,
     now = function()
       return os.time() * 1000
     end,
+    update_time = function() end,
     timer_stop = function(timer)
       return true
     end,
@@ -1236,7 +1461,7 @@ vim._tab_windows[1] = { 1000 }
 vim._current_window = 1000
 
 -- Global options table (minimal)
-vim.o = setmetatable({ columns = 120, lines = 40 }, {
+vim.o = setmetatable({ columns = 120, lines = 40, eventignore = "", fileformats = "unix,dos" }, {
   __index = function(_, k)
     return vim._options[k]
   end,

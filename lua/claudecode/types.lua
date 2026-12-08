@@ -59,15 +59,15 @@
 ---@field file_path string The absolute file path to mention
 ---@field start_line number? Optional start line (0-indexed for Claude compatibility)
 ---@field end_line number? Optional end line (0-indexed for Claude compatibility)
----@field timestamp number Creation timestamp from vim.loop.now() for expiry tracking
+---@field deadline number When the queue clears the mention with an error (vim.loop.now() time)
 
 -- Payload delivered as `data` to a `User ClaudeCodeSendComplete` autocmd. Fired
 -- once per file, synchronously, when a send is accepted while Claude is connected.
 -- Lines are 0-indexed (Claude convention, NOT 1-indexed editor lines) and may be
--- nil for whole-file/directory sends. file_path is the formatted/relative path
--- Claude received. See README "Events".
+-- nil for whole-file/directory sends. file_path is the absolute path Claude
+-- received (a directory ends in /). See README "Events".
 ---@class ClaudeCodeSendCompleteData
----@field file_path string Formatted path Claude received (relative to cwd when applicable)
+---@field file_path string Absolute path Claude received (a directory ends in /)
 ---@field start_line number? Start line, 0-indexed for Claude, or nil
 ---@field end_line number? End line, 0-indexed for Claude, or nil
 ---@field context string? Internal logging tag (e.g. "ClaudeCodeSend"); best-effort, may change
@@ -83,6 +83,7 @@
 ---@field get_active_bufnr fun(): number?
 ---@field is_available fun(): boolean
 ---@field ensure_visible? function
+---@field hide_float? fun(tab: number?): boolean Hide the terminal when it is a visible float, so that it does not cover a diff; with `tab`, only a float in that tab. True when it hid one
 ---@field _get_terminal_for_test fun(): table?
 
 -- Terminal configuration
@@ -95,7 +96,7 @@
 ---@field terminal_cmd string?
 ---@field provider_opts ClaudeCodeTerminalProviderOptions?
 ---@field auto_close boolean
----@field auto_insert boolean -- auto-enter insert/terminal mode when the Claude terminal gains focus (#232); false keeps Normal mode + scroll position
+---@field auto_insert boolean -- auto-enter terminal mode when the plugin opens/focuses the Claude terminal; snacks also on any window focus, native not on <C-w>l, except after a new-tab diff put the terminal in its tab and until that window closes (#232); false keeps Normal mode + scroll position
 ---@field env table<string, string>
 ---@field snacks_win_opts snacks.win.Config
 ---@field cwd string|nil                 -- static working directory for Claude terminal
@@ -127,7 +128,7 @@
 ---@field visual_demotion_delay_ms number
 ---@field connection_wait_delay number
 ---@field connection_timeout number
----@field queue_timeout number
+---@field queue_timeout number Unused: accepted so that configs that set it stay valid
 ---@field diff_opts ClaudeCodeDiffOptions
 ---@field models ClaudeCodeModelOption[]
 ---@field disable_broadcast_debouncing? boolean
@@ -151,8 +152,9 @@
 ---@field auth_token string|nil
 ---@field initialized boolean
 ---@field mention_queue ClaudeCodeMention[]
----@field mention_timer uv.uv_timer_t?  -- (compatible with vim.loop timer)
----@field connection_timer uv.uv_timer_t?  -- (compatible with vim.loop timer)
+---@field mention_timer uv.uv_timer_t?  -- the next flush of the mention queue (compatible with vim.loop timer)
+---@field connection_timer uv.uv_timer_t?  -- the deadline timer: runs while the queue holds a mention. It is nil after
+---  a deadline passed while a ready client was connected, until queue_mention or a flush with no ready client starts it
 
 -- This module only defines types, no runtime functionality
 return {}

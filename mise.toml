@@ -14,20 +14,25 @@
 
 [settings]
 # Maintain a committed mise.lock pinning resolved URLs + checksums for the
-# tools (the integrity role flake.lock used to play). Keep it complete: CI runs
-# `mise install --locked`, which never rewrites the file and, since mise
-# 2026.11.0, fails on a tool without a checksum for its platform.
-# Caveats: the conda-backed luajit locks only the platforms it was resolved
-# for, and npm-backed prettier records a version but no checksum.
+# tools (the integrity role flake.lock used to play). Keep it complete: when it
+# lacks an entry that `mise lock` would write, a plain `mise install` writes
+# that entry again and downloads the tool to do it, so a slow www.lua.org once
+# failed CI's "Set up mise" step. CI runs `mise install --locked`, which fails
+# when a tool is missing from this file and never rewrites it.
+# npm-backed prettier records a version but no checksum, and the conda-backed
+# luajit records its conda packages only for the platform it was locked on.
+# The vfox backend (lua, neovim) records a checksum but does not compare its
+# download with it: Lua builds from the lua.org tarball unchecked, and the
+# Neovim plugin checks the upstream checksum instead.
 # Regenerate with: mise lock -p linux-x64,macos-arm64
 lockfile = true
 
 [tools]
 # LuaJIT is the runtime Neovim embeds, and the test suite *requires* it: the
 # blocking-diff tools yield coroutines across pcall/C-call boundaries, which
-# PUC Lua 5.1 cannot do. busted/luacheck/luacov all run under LuaJIT.
+# stock PUC Lua 5.1 cannot do. busted/luacheck/luacov all run under LuaJIT.
 luajit = "2.1.1744318430"
-# PUC Lua 5.1 is installed only for its bundled LuaRocks, which `mise run
+# PUC Lua 5.5.0 is installed only for its bundled LuaRocks, which `mise run
 # setup` uses to build the test rocks *targeting LuaJIT* (luarocks --lua-dir).
 # (The LuaJIT plugin does not ship a LuaRocks.)
 lua = "5.5.0"
@@ -35,7 +40,7 @@ lua = "5.5.0"
 neovim = "0.12.3"
 
 # Node provides the runtime for prettier (installed via the npm backend).
-node = "26.3.0"
+node = "26.12.1"
 
 # treefmt drives every formatter/linter below (replaces `nix fmt`).
 "github:numtide/treefmt" = "2.5.0"
@@ -47,9 +52,10 @@ actionlint = "1.7.12"
 zizmor = "1.25.2"
 
 # Developer tooling (formerly the flake's devPackages).
-# websocat + jq drive the manual WebSocket test scripts in scripts/; fzf backs
-# the fixtures/bin config picker. They stay global because those are interactive
-# helpers run directly (not via `mise run`), so they must be on the shell PATH.
+# websocat + jq drive the WebSocket repro scripts in scripts/ (repro_issue_238.sh,
+# repro_issue_248.sh, repro_issue_277.sh); fzf backs the fixtures/bin config
+# picker. They stay global because those are interactive helpers run directly
+# (not via `mise run`), so they must be on the shell PATH.
 # reviewfixer is intentionally NOT here — it is scoped to the `reviewfix` task
 # below so normal `mise install`/CI don't fetch the beta binary.
 websocat = "1.14.1"
@@ -116,7 +122,16 @@ TEST_FILES=$(find tests -type f -name "*_test.lua" -o -name "*_spec.lua" | sort)
 echo "Found test files:"
 echo "$TEST_FILES"
 if [ -n "$TEST_FILES" ]; then
-  ./.luarocks/bin/busted --coverage -v $TEST_FILES
+  # Random file and test order catches a test that needs another to run first. The seed fixes the order.
+  SEED=${BUSTED_SEED:-$(date +%s)}
+  case $SEED in
+  '' | *[!0-9]*)
+    echo "BUSTED_SEED must be a non-negative integer, got '$SEED'" >&2
+    exit 2
+    ;;
+  esac
+  echo "Test order seed: $SEED (rerun this order with BUSTED_SEED=$SEED mise run test)"
+  ./.luarocks/bin/busted --coverage -v --shuffle --seed="$SEED" $TEST_FILES
 else
   echo "No test files found"
 fi
@@ -128,7 +143,28 @@ run = "treefmt"
 
 [tasks.format-check]
 description = "Verify formatting without writing (used in CI)"
-run = "treefmt --ci"
+# `treefmt --ci` has no dry run: with the write flags it rewrites the files it formats and then fails. The folder
+# scripts/format-check-bin/ goes first on PATH, so treefmt finds check-mode stand-ins for prettier, stylua and shfmt
+# there. They run the real tools with their check flags, so a failed check writes nothing to the tree. `mise run format`
+# and a plain `treefmt` run the real tools, and treefmt's cache keys on them.
+# The script reads the path of the checkout from $MISE_CONFIG_ROOT, not from a template: a template pastes the path into
+# the shell text, and a quote, `$` or backtick in the path then changes what the shell runs. A colon splits the PATH
+# entry, and a missing or non-executable stand-in is skipped by the lookup, so the loop checks that each tool resolves
+# to the stand-in before treefmt runs, and the check stops with exit 2 when one does not: treefmt would run the real
+# tool, and the real tool writes.
+run = '''
+stand_ins="$MISE_CONFIG_ROOT/scripts/format-check-bin"
+PATH="$stand_ins:$PATH"
+for tool in prettier stylua shfmt; do
+  if ! [ "$(command -v "$tool")" -ef "$stand_ins/check-mode.sh" ]; then
+    echo "format-check: $tool does not resolve to the stand-in in $stand_ins, so treefmt would run another $tool" \
+      "and write files. A stand-in is missing or not executable, or the folder is not first on PATH (a colon in the" \
+      "path of the checkout splits the entry)." >&2
+    exit 2
+  fi
+done
+exec treefmt --ci
+'''
 
 [tasks.reviewfix]
 description = "Run reviewfixer against PR review findings (see reviewfixer.yaml)"

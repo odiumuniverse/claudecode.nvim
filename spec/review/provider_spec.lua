@@ -20,6 +20,9 @@ describe("review provider", function()
     handle.co = coroutine.create(function()
       handle.result = diff.open_diff_blocking(path, path, proposal, tab_name or "tab-1")
     end)
+    -- The server registers a sender for each deferred tool call; without one diff.lua logs an error.
+    _G.claude_deferred_responses = _G.claude_deferred_responses or {}
+    _G.claude_deferred_responses[tostring(handle.co)] = function() end
     local ok, err = coroutine.resume(handle.co)
     assert(ok, tostring(err))
     return handle

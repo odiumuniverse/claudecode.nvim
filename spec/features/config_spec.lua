@@ -18,6 +18,18 @@ describe("feature options", function()
     assert.equal("<M-z>", config.zen.keymap)
   end)
 
+  it("turns review and zen off under CLAUDECODE_NVIM_FEATURES=off, as upstream's specs run", function()
+    vim.env.CLAUDECODE_NVIM_FEATURES = "off"
+    finally(function()
+      vim.env.CLAUDECODE_NVIM_FEATURES = nil
+    end)
+
+    local config = features.config({ review = { enabled = true }, zen = { enabled = true } })
+
+    assert.is_false(config.review.enabled)
+    assert.is_false(config.zen.enabled)
+  end)
+
   it("keeps or reverts the selected lines of a hunk on the leader, in visual mode", function()
     local keymaps = features.config(nil).review.keymaps
     assert.equal("<leader>ak", keymaps.keep_range)

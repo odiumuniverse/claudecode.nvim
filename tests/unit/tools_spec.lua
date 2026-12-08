@@ -42,6 +42,13 @@ describe("Tools Module", function()
       },
       cmd = function() end,
       api = {
+        -- openFile creates its BufNewFile autocommands when it loads.
+        nvim_create_augroup = function()
+          return 1
+        end,
+        nvim_create_autocmd = function()
+          return 1
+        end,
         nvim_list_bufs = function()
           return { 1, 2 }
         end,
@@ -297,6 +304,32 @@ describe("Tools Module", function()
       expect(result_obj.result).to_be_nil()
     end)
 
+    it("answers -32601 for an empty tool name", function()
+      local result_obj = tools.handle_invoke(nil, { name = "", arguments = {} })
+
+      expect(result_obj.result).to_be_nil()
+      expect(result_obj.error.code).to_be(-32601)
+      expect(result_obj.error.message).to_be("Tool not found: ")
+    end)
+
+    it("runs a tool called without arguments with an empty table", function()
+      local received
+      tools.register({
+        name = "recordsInput",
+        schema = nil,
+        handler = function(input)
+          received = input
+          return { content = {} }
+        end,
+      })
+
+      local result_obj = tools.handle_invoke(nil, { name = "recordsInput" })
+
+      expect(result_obj.error).to_be_nil()
+      expect(received).to_be_table()
+      expect(next(received)).to_be_nil()
+    end)
+
     it("should handle tool execution errors (structured error from handler) with JSON-RPC error", function()
       local erroring_tool_handler = spy.new(function()
         error({ code = -32001, message = "Specific tool error from handler", data = { detail = "some detail" } })
@@ -366,6 +399,82 @@ describe("Tools Module", function()
       expect(erroring_tool_handler_pcall.calls).to_be_table()
       expect(#erroring_tool_handler_pcall.calls > 0).to_be_true()
     end)
+
+    describe("with requires_coroutine", function()
+      local function invoke(handler)
+        tools.register({ name = "coroutineTool", handler = handler, requires_coroutine = true })
+        return tools.handle_invoke(nil, { name = "coroutineTool", arguments = {} })
+      end
+
+      it("keeps the code of a structured error the handler returns", function()
+        local result_obj = invoke(function()
+          return false, { code = -32602, message = "Invalid params", data = "Missing required parameter: x" }
+        end)
+
+        assert.same(
+          { error = { code = -32602, message = "Invalid params", data = "Missing required parameter: x" } },
+          result_obj
+        )
+      end)
+
+      it("keeps the code of a structured error the handler raises", function()
+        local result_obj = invoke(function()
+          error({ code = -32001, message = "File not open" })
+        end)
+
+        assert.same({ error = { code = -32001, message = "File not open" } }, result_obj)
+      end)
+
+      it("returns the handler's result", function()
+        local content = { content = { { type = "text", text = "ok" } } }
+
+        assert.same(
+          { result = content },
+          invoke(function()
+            return content
+          end)
+        )
+      end)
+
+      it("defers the response while the handler is suspended", function()
+        local result_obj = invoke(function()
+          coroutine.yield()
+        end)
+
+        assert.is_true(result_obj._deferred)
+        assert.equal("suspended", coroutine.status(result_obj.coroutine))
+      end)
+    end)
+  end)
+
+  describe("Tool list (get_tool_list)", function()
+    it(
+      "lists exactly the ten MCP tools, with their schema description and input schema, and hides close_tab",
+      function()
+        local names = {}
+        for _, tool in ipairs(tools.get_tool_list()) do
+          table.insert(names, tool.name)
+          expect(tool.description).to_be(tools.tools[tool.name].schema.description)
+          assert.are.same(tools.tools[tool.name].schema.inputSchema, tool.inputSchema)
+        end
+        table.sort(names)
+
+        assert.are.same({
+          "checkDocumentDirty",
+          "closeAllDiffTabs",
+          "getCurrentSelection",
+          "getDiagnostics",
+          "getLatestSelection",
+          "getOpenEditors",
+          "getWorkspaceFolders",
+          "openDiff",
+          "openFile",
+          "saveDocument",
+        }, names)
+        expect(tools.tools.close_tab.handler).to_be_function()
+        expect(tools.tools.close_tab.schema).to_be_nil()
+      end
+    )
   end)
 
   -- All individual tool describe blocks (e.g., "Open File Tool", "Get Diagnostics Tool", etc.)

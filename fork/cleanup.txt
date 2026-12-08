@@ -1,9 +1,11 @@
-# Upstream files that fork/sync.sh removes after every rebase.
+# Upstream files that fork/sync.sh deletes in every merge.
 # One path or git pathspec per line. Lines starting with # are ignored.
 
-# Coder's agent and editor setup
+# Coder's agent and editor setup, with the TLA+ checks of its agent skills
+.agents
 .claude
 .devcontainer
+scripts/tla
 
 # Issue templates and workflows (our CI lives in .github/workflows/ci.yml)
 .github/ISSUE_TEMPLATE
@@ -12,18 +14,33 @@
 .github/workflows/release-notes.yaml
 .github/workflows/release-please.yaml
 .github/workflows/test.yml
+# reads .github/workflows/test.yml
+tests/unit/workflow_cache_spec.lua
 
-# Release tooling
+# Specs of the upstream commands we cut (docs/DESIGN.md item 7)
+tests/integration/diff_hand_over_spec.lua
+tests/unit/claudecode_send_text_command_spec.lua
+
+# Release tooling (VERSION stays: init.lua reads our version from it)
 .release-please-manifest.json
 CHANGELOG.md
-VERSION
 communique.toml
 release-please-config.json
 reviewfixer.yaml
+scripts/fixtures/changelog-drafts.json
+scripts/fixtures/changelog-released.md
 scripts/package-lock.json
 scripts/package.json
 scripts/release-please-runner.js
 scripts/run-release-please.sh
 scripts/test-release-please-runner.js
 
+# Long notes written for Coder's agents
 STORY.md
+lua/README.md
+lua/claudecode/README.md
+lua/claudecode/server/README.md
+lua/claudecode/terminal/README.md
+lua/claudecode/tools/README.md
+plugin/README.md
+scripts/README.md

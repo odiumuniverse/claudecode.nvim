@@ -165,6 +165,11 @@ function M.config(user)
     cswap = user.cswap or {},
     worktree = user.worktree or {},
   })
+  -- Upstream's specs set it (tests/minimal_init.lua), and the Neovims they start inherit it: they test upstream's
+  -- diff views and launch command, which review replaces (docs/DESIGN.md item 7).
+  if vim.env.CLAUDECODE_NVIM_FEATURES == "off" then
+    config.review.enabled, config.zen.enabled = false, false
+  end
   M.validate(config)
   return config
 end

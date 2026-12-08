@@ -251,14 +251,20 @@ local function build_config(opts_override)
 
   local resolved_cwd = nil
   -- Prefer provider function, then static cwd, then git root via resolver
+  local requested_cwd = nil
   if effective_config.cwd_provider then
     local ok_p, res = pcall(effective_config.cwd_provider, cwd_ctx)
     if ok_p and type(res) == "string" and res ~= "" then
-      resolved_cwd = vim.fn.expand(res)
+      requested_cwd = res
     end
   end
-  if not resolved_cwd and type(effective_config.cwd) == "string" and effective_config.cwd ~= "" then
-    resolved_cwd = vim.fn.expand(effective_config.cwd)
+  if not requested_cwd and type(effective_config.cwd) == "string" and effective_config.cwd ~= "" then
+    requested_cwd = effective_config.cwd
+  end
+  if requested_cwd then
+    -- Only a leading `~` or `$VAR` is expanded, without a shell; the rest is taken as written. `vim.fn.expand` would
+    -- run text between backticks as a shell command, and a `cwd_provider` result can come from the buffer name.
+    resolved_cwd = require("claudecode.cwd").expand_leading(requested_cwd)
   end
   if not resolved_cwd and effective_config.git_repo_cwd then
     local ok_r, cwd_mod = pcall(require, "claudecode.cwd")
@@ -491,8 +497,11 @@ function M.setup(user_term_config, p_terminal_cmd, p_env)
       if type(v) == "table" or v == "snacks" or v == "native" or v == "external" or v == "auto" or v == "none" then
         defaults.provider = v
       else
+        -- A rejected value leaves `defaults.provider` as it was: "auto" until a valid value is set. Say so.
+        local kept = type(defaults.provider) == "table" and "the custom provider table"
+          or ("'" .. tostring(defaults.provider) .. "'")
         vim.notify(
-          "claudecode.terminal.setup: Invalid value for provider: " .. tostring(v) .. ". Defaulting to 'native'.",
+          "claudecode.terminal.setup: Invalid value for provider: " .. tostring(v) .. ". Keeping " .. kept .. ".",
           vim.log.levels.WARN
         )
       end
@@ -648,6 +657,18 @@ function M.ensure_visible(opts_override, cmd_args)
   ensure_terminal_visible_no_focus(opts_override, cmd_args)
 end
 
+---Hides the Claude terminal when it is a floating window, so that it does not cover a diff. Only a provider that
+---implements `hide_float` has a float to hide.
+---@param tab number? Passed to the provider, which hides only a float in this tab (a float in any tab when nil).
+---@return boolean hidden True when a visible float was hidden
+function M.hide_float(tab)
+  local provider = get_provider()
+  if not provider.hide_float then
+    return false
+  end
+  return provider.hide_float(tab) == true
+end
+
 ---Toggles the Claude terminal open or closed (legacy function - use simple_toggle or focus_toggle).
 ---@param opts_override table? Overrides for terminal appearance (split_side, split_width_percentage).
 ---@param cmd_args string? Arguments to append to the claude command.
@@ -709,8 +730,8 @@ function M.send_to_terminal(text, opts)
     return false
   end
 
-  -- termopen() sets b:terminal_job_id; bo.channel is the robust fallback that also
-  -- survives a recovered terminal whose module-level job id was lost (native.lua).
+  -- termopen() sets both b:terminal_job_id and the 'channel' option to the job id. The 'channel'
+  -- fallback covers a Neovim that stops setting b:terminal_job_id, which is deprecated.
   local chan = vim.b[bufnr] and vim.b[bufnr].terminal_job_id
   if not chan or chan == 0 then
     chan = vim.bo[bufnr].channel
