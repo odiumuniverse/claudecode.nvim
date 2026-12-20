@@ -28,7 +28,12 @@ describe("cswap accounts", function()
     end
     fake.simple_toggle = fake.open
     fake.focus_toggle = fake.open
-    function fake.close() end
+    function fake.close()
+      if valid() then
+        vim.fn.jobstop(vim.bo[fake.buf].channel)
+        vim.api.nvim_buf_delete(fake.buf, { force = true })
+      end
+    end
     function fake.get_active_bufnr()
       return valid() and fake.buf or nil
     end
@@ -130,6 +135,38 @@ describe("cswap accounts", function()
     assert.are_not.equal(-1, vim.fn.jobwait({ job }, 1000)[1]) -- -1: still running after a second
     assert.equal(run_line("2"), launched())
     assert.equal(2, #provider.opened)
+  end)
+
+  it("replaces a Claude that runs in a pane beside Neovim", function()
+    -- A pane provider (rex, ghostty): no Neovim buffer holds Claude, and only its close stops it.
+    local pane = { opened = {}, running = false }
+    for _, name in ipairs({ "setup", "simple_toggle", "focus_toggle" }) do
+      pane[name] = function() end
+    end
+    function pane.is_available()
+      return true
+    end
+    function pane.open(cmd)
+      if not pane.running then
+        pane.running = true
+        pane.opened[#pane.opened + 1] = cmd
+      end
+    end
+    function pane.close()
+      pane.running = false
+    end
+    function pane.get_active_bufnr()
+      return nil
+    end
+    function pane.send_text()
+      return pane.running
+    end
+    terminal.setup({ provider = pane }, nil, {})
+
+    cswap.run("1")
+    cswap.run("2")
+
+    assert.same({ run_line("1"), run_line("2") }, pane.opened)
   end)
 
   it("keeps the account for every later launch", function()

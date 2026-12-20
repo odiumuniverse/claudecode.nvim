@@ -29,12 +29,11 @@ require("claudecode").setup({
 local map = vim.keymap.set
 map("n", "<leader>ac", "<cmd>ClaudeCode<cr>", { desc = "Toggle Claude" })
 map("n", "<leader>af", "<cmd>ClaudeCodeFocus<cr>", { desc = "Focus Claude" })
-map("n", "<leader>aq", "<cmd>ClaudeCodeClose<cr>", { desc = "Close Claude" })
+map("n", "<leader>aq", function()
+  require("claudecode.terminal").close()
+end, { desc = "Close Claude" })
 map("v", "<leader>as", "<cmd>ClaudeCodeSend<cr>", { desc = "Send selection to Claude" })
 map("n", "<leader>ab", "<cmd>ClaudeCodeAdd %<cr>", { desc = "Add buffer to Claude" })
-map(
-  "n",
-  "<leader>at",
-  "<cmd>ClaudeCodeSendText! hello from the pane-providers fixture<cr>",
-  { desc = "Type a test line" }
-)
+map("n", "<leader>at", function()
+  require("claudecode.terminal").send_to_terminal("hello from the pane-providers fixture", { submit = false })
+end, { desc = "Type a test line" })

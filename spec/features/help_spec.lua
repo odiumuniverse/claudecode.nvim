@@ -54,6 +54,7 @@ describe("help", function()
       "claudecode-review-keys",
       "claudecode-review-before-write",
       "claudecode-zen",
+      "claudecode-pane",
       "claudecode-options",
       "claudecode-events",
       "claudecode-highlights",

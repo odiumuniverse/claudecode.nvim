@@ -12,7 +12,9 @@ return {
   keys = {
     {
       "<leader>at",
-      "<cmd>ClaudeCodeSendText! hello from the pane-providers fixture<cr>",
+      function()
+        require("claudecode.terminal").send_to_terminal("hello from the pane-providers fixture", { submit = false })
+      end,
       desc = "Type a test line into Claude",
     },
   },

@@ -17,6 +17,7 @@ CONTENTS                                                 *claudecode-contents*
     Review before write ..................... |claudecode-review-before-write|
     Worktrees .......................................... |claudecode-worktree|
     Zen mode ................................................ |claudecode-zen|
+    Claude in a pane ....................................... |claudecode-pane|
     Accounts (cswap) ...................................... |claudecode-cswap|
     Commands ........................................... |claudecode-commands|
     Options ............................................. |claudecode-options|
@@ -134,8 +135,9 @@ NOTES FOR CLAUDE                                            *claudecode-notes*
 saves the note, <S-CR> or <C-s> sends every note, <Esc> drops it. `cR`
 (|:ClaudeCodeReviewSend|) sends from anywhere, and <S-CR> in Normal mode in a
 file under review. Notes survive restarts. `<leader>an` in Normal mode
-(|:ClaudeCodeReviewNotes|) lists them before you send. Without a Claude
-terminal in Neovim the message goes to the clipboard.
+(|:ClaudeCodeReviewNotes|) lists them before you send. Claude in a pane
+beside Neovim gets them too (|claudecode-pane|); without a running Claude the
+message goes to the clipboard.
 
 ------------------------------------------------------------------------------
 REVERTS AND CLAUDE                                   *claudecode-review-notes*
@@ -170,7 +172,8 @@ ZEN MODE                                                      *claudecode-zen*
 
 |:ClaudeCodeZen| and `<M-z>` put Claude full screen in a tab of its own and
 bring you back. Zen hides the tabline, counts the files waiting for review,
-and steps aside for a proposal. It needs Claude inside Neovim.
+and steps aside for a proposal. It needs Claude inside Neovim, not in a pane
+beside it (|claudecode-pane|).
 
                                                            *claudecode-zen-cz*
 `bin/cz` opens Neovim straight into zen:
@@ -184,6 +187,16 @@ WORKTREES                                                *claudecode-worktree*
 When Claude moves into a git worktree, Neovim follows: `:cd` there and the
 worktree's copies of the open files; back when Claude leaves
 (|claudecode-worktree.follow|).
+
+==============================================================================
+CLAUDE IN A PANE                                             *claudecode-pane*
+
+In Ghostty (macOS) or Rex, `terminal.provider = "auto"` runs Claude in a pane
+of that terminal beside Neovim; `"ghostty"` or `"rex"` asks for it there.
+Review, notes and |:ClaudeCode-run| work with the pane. Zen needs Claude
+inside Neovim, and `cr` in Manual mode rejects the edit but leaves your
+reason in the clipboard. `terminal.provider = "snacks"` keeps Claude in
+Neovim.
 
 ==============================================================================
 ACCOUNTS (CSWAP)                                           *claudecode-cswap*

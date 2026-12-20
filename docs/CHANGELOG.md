@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+Upstream merged up to `d9ab81b` (2026-12-14): Claude can run in a Ghostty or Rex pane beside Neovim.
+
+### Upgrading
+
+- In Ghostty (macOS) or Rex, `terminal.provider = "auto"` runs Claude in a pane of that terminal, not in Neovim. Zen needs Claude inside Neovim: `terminal.provider = "snacks"` keeps it there.
+
+### Added
+
+- `terminal.provider = "ghostty"` or `"rex"`: Claude in a split of that terminal beside Neovim. Review, notes and `:ClaudeCode run` work with it (`:help claudecode-pane`).
+
 ## 1.5.0 (2026-12-09)
 
 Six months of upstream fixes: coder/claudecode.nvim merged up to `b9a7edf` (2026-12-03), 244 commits to the Claude terminal, the connection to Claude, selection tracking, `openFile` and @mentions.

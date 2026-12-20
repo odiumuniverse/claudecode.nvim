@@ -396,6 +396,9 @@ describe("review provider", function()
       get_active_terminal_bufnr = function()
         return term_buf
       end,
+      claude_in_pane = function()
+        return false
+      end,
       ensure_visible = function()
         if #vim.fn.win_findbuf(term_buf) == 0 then
           local prev = vim.api.nvim_get_current_win()

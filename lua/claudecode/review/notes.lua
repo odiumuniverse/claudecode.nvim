@@ -704,9 +704,11 @@ function M.send_all()
   local message = M.message()
   local count = #state.notes
   local terminal = require("claudecode.terminal")
-  -- Asked first, so that only this one warning shows when Claude is not running here.
+  -- Asked first, so that only this one warning shows when Claude is not running here. A pane provider (rex, ghostty)
+  -- knows whether its pane runs only when it sends.
   local term_buf = terminal.get_active_terminal_bufnr()
-  local running = term_buf ~= nil and vim.api.nvim_buf_is_valid(term_buf)
+  local in_pane = terminal.claude_in_pane()
+  local running = term_buf ~= nil and vim.api.nvim_buf_is_valid(term_buf) or in_pane
   if running and terminal.send_to_terminal(message) then
     for _, note in ipairs(state.notes) do
       undraw(note)
@@ -719,7 +721,8 @@ function M.send_all()
   pcall(vim.fn.setreg, "+", message)
   vim.fn.setreg('"', message)
   vim.notify(
-    "claudecode: Claude is not running in Neovim. The notes stay, and the message is in the clipboard",
+    (in_pane and "claudecode: the notes did not reach Claude's pane" or "claudecode: Claude is not running in Neovim")
+      .. ". The notes stay, and the message is in the clipboard",
     vim.log.levels.WARN
   )
   return false

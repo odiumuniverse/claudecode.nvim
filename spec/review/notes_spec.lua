@@ -260,24 +260,40 @@ describe("review notes", function()
 
   describe("sending to Claude", function()
     local terminal = require("claudecode.terminal")
-    local original, original_bufnr, sent, accepted
+    local original, original_bufnr, original_in_pane, sent, accepted, in_pane
 
     before_each(function()
-      original, original_bufnr, sent, accepted = terminal.send_to_terminal, terminal.get_active_terminal_bufnr, {}, true
+      original, original_bufnr, original_in_pane =
+        terminal.send_to_terminal, terminal.get_active_terminal_bufnr, terminal.claude_in_pane
+      sent, accepted, in_pane = {}, true, false
       terminal.send_to_terminal = function(text)
         sent[#sent + 1] = text
         return accepted
       end
-      -- A Claude terminal runs, unless a test says otherwise.
+      -- A Claude terminal runs in Neovim, unless a test says otherwise. In a pane no Neovim buffer holds Claude.
       local claude_buf = vim.api.nvim_create_buf(false, true)
       terminal.get_active_terminal_bufnr = function()
-        return accepted and claude_buf or nil
+        return accepted and not in_pane and claude_buf or nil
+      end
+      terminal.claude_in_pane = function()
+        return in_pane
       end
     end)
 
     after_each(function()
       terminal.send_to_terminal = original
       terminal.get_active_terminal_bufnr = original_bufnr
+      terminal.claude_in_pane = original_in_pane
+    end)
+
+    it("sends the notes to Claude in a pane beside Neovim", function()
+      in_pane = true
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+
+      press("crwrap the error<S-CR>")
+
+      assert.equal(1, #sent)
+      assert.same({}, notes.list())
     end)
 
     it("sends the notes of every file in one message on Shift+Enter, and forgets them", function()

@@ -137,6 +137,14 @@ function M.enter(cmd_args)
     vim.cmd("startinsert")
     return
   end
+  if terminal().claude_in_pane() then
+    -- No Neovim window can hold Claude, and showing the pane here would only open it.
+    vim.notify(
+      'claudecode: zen needs Claude inside Neovim, and it runs in a pane beside it; set terminal.provider = "snacks" or "native"',
+      vim.log.levels.WARN
+    )
+    return
+  end
   local buf = term_buf()
   if not buf then
     terminal().ensure_visible(nil, cmd_args)

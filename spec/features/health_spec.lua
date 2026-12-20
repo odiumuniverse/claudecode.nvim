@@ -42,6 +42,20 @@ describe(":checkhealth claudecode", function()
     assert.is_nil(text:find("Failed to run healthcheck", 1, true))
   end)
 
+  it("warns that zen needs Claude inside Neovim when Claude runs in a pane beside it", function()
+    features.state.config = features.config({})
+    local terminal = require("claudecode.terminal")
+    local in_pane = terminal.claude_in_pane
+    terminal.claude_in_pane = function()
+      return true
+    end
+
+    local text = run_health()
+
+    terminal.claude_in_pane = in_pane
+    assert.matches("Zen needs Claude inside Neovim; it runs in a pane beside it", text)
+  end)
+
   it("says whether :ClaudeCode run finds cswap", function()
     features.state.config = features.config({ cswap = { cmd = "/nonexistent/cswap" } })
     assert.matches("/nonexistent/cswap not found: :ClaudeCode run needs it", run_health())

@@ -724,6 +724,14 @@ function M.get_active_terminal_bufnr()
   return get_provider().get_active_bufnr()
 end
 
+-- claudecode.nvim: notes, zen and :checkhealth ask where Claude runs. docs/DESIGN.md item 7.
+---Whether the provider runs Claude in a multiplexer pane beside Neovim (rex, ghostty): no Neovim buffer holds it,
+---but `send_to_terminal` types into the pane.
+---@return boolean
+function M.claude_in_pane()
+  return get_provider().send_text ~= nil
+end
+
 ---Sends raw text to the running Claude Code terminal's job channel, as if it were
 ---typed at the prompt. By default a trailing carriage return submits the line.
 ---

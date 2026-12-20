@@ -6,7 +6,10 @@ describe("zen", function()
 
   -- Stand-in for claudecode.terminal: a real terminal buffer shown in a right split.
   local function make_fake_terminal()
-    local fake = { opened = 0 }
+    local fake = { opened = 0, in_pane = false }
+    function fake.claude_in_pane()
+      return fake.in_pane
+    end
     function fake.get_active_terminal_bufnr()
       if term_buf and vim.api.nvim_buf_is_valid(term_buf) then
         return term_buf
@@ -103,6 +106,23 @@ describe("zen", function()
 
     assert.is_true(zen.is_active())
     assert.equal(term_buf, vim.api.nvim_get_current_buf())
+  end)
+
+  it("says that Claude runs in a pane beside Neovim, and opens nothing", function()
+    fake_terminal.in_pane = true
+    local real_notify, shown = vim.notify, {}
+    vim.notify = function(msg)
+      shown[#shown + 1] = msg
+    end
+
+    zen.enter()
+
+    vim.notify = real_notify
+    assert.is_false(zen.is_active())
+    assert.equal(0, fake_terminal.opened)
+    assert.equal(1, #vim.api.nvim_list_tabpages())
+    assert.equal(1, #shown)
+    assert.matches("pane", shown[1])
   end)
 
   it("goes back to the code with Claude in its split and the cursor in the code", function()

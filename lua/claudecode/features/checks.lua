@@ -124,6 +124,11 @@ function M.check()
     end
     if provider == "external" or provider == "none" then
       health.warn("Zen needs Claude inside Neovim; terminal.provider is '" .. tostring(provider) .. "'")
+    elseif require("claudecode.terminal").claude_in_pane() then
+      -- rex or ghostty, chosen or picked by "auto"
+      health.warn(
+        'Zen needs Claude inside Neovim; it runs in a pane beside it. terminal.provider = "snacks" keeps it in'
+      )
     else
       health.ok("Toggle with " .. tostring(config.zen.keymap) .. " or :ClaudeCodeZen")
     end

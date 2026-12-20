@@ -63,19 +63,6 @@ local function known(list, account)
   return false
 end
 
----Stop the running Claude: hiding its window would leave the process behind.
-local function stop(terminal)
-  local buf = terminal.get_active_terminal_bufnr()
-  if not (buf and vim.api.nvim_buf_is_valid(buf)) then
-    return
-  end
-  local job = vim.bo[buf].channel
-  if job and job > 0 then
-    pcall(vim.fn.jobstop, job)
-  end
-  pcall(vim.api.nvim_buf_delete, buf, { force = true })
-end
-
 ---Run Claude as `account` (or as cswap's choice for this directory), replacing a running Claude.
 ---Claude's own arguments, the review hooks' included, go after `--`, where cswap hands them on.
 ---@param args string What follows `:ClaudeCode run`
@@ -106,7 +93,8 @@ function M.run(args)
   if in_zen then
     zen.leave()
   end
-  stop(terminal)
+  -- Stop the running Claude, in a Neovim terminal or a pane beside it: hiding it would leave the process behind.
+  terminal.close()
   claude_args = claude_args ~= "" and claude_args or nil
   if in_zen then
     zen.enter(claude_args)
