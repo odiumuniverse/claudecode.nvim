@@ -68,7 +68,7 @@ The provider gets the diff even when the file's buffer has unsaved edits, fires 
 29. **A proposal in zen** switches to work and comes back once decided.
 30. **Progress:** zen's winbar and the statusline say `review: N files`; the hint numbers the hunk.
 
-**Not with Claude in a pane.** Since upstream's `15e37a5`, `terminal.provider = "auto"` in Ghostty or Rex runs Claude in a pane of that terminal beside Neovim (`terminal/pane.lua`). We follow upstream there (the user's choice of 2026-12-20): review hooks, notes (`send_to_terminal` types into the pane) and `:ClaudeCode run` (`terminal.close()` stops the pane's Claude) work with a pane; zen refuses, since no Neovim window can hold the pane, and `cr` with a reason in Manual mode falls back to the clipboard: it reads Claude's dialog from the terminal buffer.
+**Not with Claude in a pane.** Since upstream's `15e37a5`, `terminal.provider = "auto"` in Ghostty or Rex runs Claude in a pane of that terminal beside Neovim (`terminal/pane.lua`). We follow upstream there (the user's choice of 2026-12-20): review hooks, notes (`send_to_terminal` types into the pane) and `:ClaudeCode run` (`terminal.close()` stops the pane's Claude) work with a pane; zen refuses, since no Neovim window can hold the pane, and `cr` with a reason in Manual mode falls back to the clipboard: it reads Claude's dialog from the terminal buffer; Neovim leaves a worktree when Claude does, not when the pane closes (`features/worktree.lua` watches the terminal buffer).
 
 ## Worktrees
 
