@@ -226,7 +226,7 @@ Configure the plugin with the detected path:
 - `:ClaudeCodeFocus` - Smart focus/toggle Claude terminal
 - `:ClaudeCodeSelectModel` - Select Claude model and open terminal with optional arguments
 - `:ClaudeCodeSend` - Send current visual selection to Claude
-- `:ClaudeCodeSendText {text}` - Send text to the open Claude terminal and submit it (`!` to insert without submitting; `native`/`snacks` providers only)
+- `:ClaudeCodeSendText {text}` - Send text to the open Claude terminal and submit it (`!` to insert without submitting; `native`, `snacks`, `rex` and `ghostty` providers)
 - `:ClaudeCodeAdd <file-path> [start-line] [end-line]` - Add specific file to Claude context with optional line range. Paths with spaces work via `%`/`#` expansion (e.g. `:ClaudeCodeAdd %`) or by escaping the spaces (`:ClaudeCodeAdd my\ notes.md 10 20`)
 - `:ClaudeCodeDiffAccept` - Accept diff changes
 - `:ClaudeCodeDiffDeny` - Reject diff changes
@@ -242,7 +242,7 @@ terminal.send_to_terminal("run the test suite") -- types + submits
 terminal.send_to_terminal("draft prompt", { submit = false }) -- insert only
 ```
 
-This writes directly to the terminal's job channel, so it only works with the in-editor providers (`native`/`snacks`). The `external`/`none` providers run Claude outside Neovim, where there is no pane to write to (a warning is logged).
+With the in-editor providers (`native`/`snacks`) this writes directly to the terminal's job channel. The `rex` and `ghostty` providers type the text into Claude's pane. The `external`/`none` providers have no handle on Claude, so there is nothing to write to (a warning is logged).
 
 ## Working with Diffs
 
@@ -339,7 +339,7 @@ For deep technical details, see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
     -- Send/Focus Behavior
     -- When true, successful sends focus the in-editor Claude terminal if already
-    -- connected. NOTE: this only works for in-editor providers (snacks/native);
+    -- connected. NOTE: this works with the snacks, native, rex and ghostty providers;
     -- it has no effect with provider = "none"/"external" (Claude runs outside
     -- Neovim). For those, hook the `User ClaudeCodeSendComplete` event (see Events).
     focus_after_send = false,
@@ -355,7 +355,7 @@ For deep technical details, see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
       -- Optional: shrink (or widen) the terminal while a diff is open. Defaults to
       -- split_width_percentage when unset, preserving today's behavior.
       diff_split_width_percentage = nil, -- e.g. 0.20 to give diffs more room
-      provider = "auto", -- "auto", "snacks", "native", "external", "none", or custom provider table
+      provider = "auto", -- "auto" (rex > ghostty > snacks > native), "snacks", "native", "rex", "ghostty", "external", "none", or custom provider table
       auto_close = true,
       -- Auto-enter terminal mode when the plugin opens or focuses the Claude terminal
       -- (e.g. :ClaudeCodeFocus). With the snacks provider it also enters terminal mode
@@ -627,7 +627,7 @@ from.
 
 ## Floating Window Configuration
 
-The `snacks_win_opts` configuration allows you to create floating Claude Code terminals with custom positioning, sizing, and key bindings. Here are several practical examples:
+The `snacks_win_opts` configuration allows you to create floating Claude Code terminals with custom positioning, sizing, and key bindings. It applies to the snacks provider only: when Neovim runs in Rex, or in Ghostty on macOS, the default `provider = "auto"` opens a pane of that terminal instead, so set `provider = "snacks"` as the first example does. Here are several practical examples:
 
 ### Basic Floating Window with Ctrl+, Toggle
 
@@ -642,6 +642,7 @@ return {
     },
     opts = {
       terminal = {
+        provider = "snacks", -- "auto" opens a Rex or Ghostty pane when Neovim runs in one
         ---@module "snacks"
         ---@type snacks.win.Config|{}
         snacks_win_opts = {
@@ -815,6 +816,49 @@ Notes:
 - No windows/buffers are created. `:ClaudeCode` and related commands will not open anything.
 - The WebSocket server still starts and broadcasts work as usual. Launch the Claude CLI externally when desired.
 - `focus_after_send` has no effect here (there is no in-editor terminal to focus); enabling it logs a one-time warning at startup. To focus your external session after a send, hook the [`User ClaudeCodeSendComplete`](#claudecodesendcomplete) event.
+
+### Rex and Ghostty pane providers
+
+When Neovim runs in [Rex](https://www.superlogical.com/rex) or in [Ghostty](https://ghostty.org) on macOS, Claude Code
+runs in a native pane of that terminal, beside Neovim's pane, instead of in a Neovim terminal buffer. The default
+`provider = "auto"` picks the first one available of `rex`, `ghostty`, `snacks` and `native`, so it uses that pane
+without any setting. Set `provider = "snacks"` or `"native"` to keep Claude in a Neovim terminal buffer instead, or name
+the pane provider to get a warning when it is not available:
+
+```lua
+{
+  "coder/claudecode.nvim",
+  opts = {
+    terminal = {
+      provider = "rex", -- or "ghostty"
+      split_side = "right", -- which side of Neovim's pane
+      split_width_percentage = 0.30, -- Rex only: Ghostty splits in half
+    },
+  },
+}
+```
+
+The plugin starts, tracks and closes that pane itself, so the commands work as they do with the in-editor providers:
+`:ClaudeCode` hides and shows it, `:ClaudeCodeFocus` moves the terminal's focus to it, `:ClaudeCodeClose` closes it, and
+`:ClaudeCodeSendText`, `focus_after_send` and the show-after-send of `:ClaudeCodeSend`/`:ClaudeCodeAdd` reach it. Quitting
+Neovim closes the pane, as it ends the native terminal's Claude.
+
+- **`rex`** needs Neovim to run in a Rex terminal (`REX_BLOCK` set) and `rex` on `PATH`. It splits
+  Neovim's block with `rex split`. Hiding detaches the block, so Claude keeps running off screen, and showing places it
+  beside Neovim again (or undoes a zoom of Neovim's block that covers it). The block is labelled `claudecode:<nvim pid>`, so a reloaded plugin finds it again (both providers
+  also keep the pane across a reload).
+- **`ghostty`** needs Neovim to run in Ghostty on macOS (`TERM_PROGRAM=ghostty`) and drives Ghostty through its
+  AppleScript dictionary (`macos-applescript`, on by default). It finds Neovim's split by its tty. Ghostty cannot take a
+  split off screen, so hiding zooms Neovim's split over Claude's (also when you zoom with Ghostty's own key, the plugin
+  sees it, from the splits' widths). Inside tmux, zellij, screen or a nested Neovim it is not available (see the fallback below). The first use may show the macOS prompt that lets your terminal control Ghostty: allow it. Ghostty cannot start a command with an apostrophe (`'`)
+  in an argument, so such a `terminal_cmd` is refused with an error. Ghostty on Linux has no scripting interface yet.
+
+The pane starts from the terminal's own environment, not Neovim's. The plugin runs the `claude` that Neovim finds on
+its `PATH`, and passes Neovim's `PATH` and `CLAUDE_CONFIG_DIR` along with the IDE variables (`CLAUDE_CODE_SSE_PORT` and the rest) and
+your `env` option. Set any other variable Claude needs from Neovim's environment through `env`. It hands these over in a file only you can read, which a shell loads and deletes before it starts Claude, so
+no value shows up in another user's `ps`. When Neovim does not run in that terminal, a provider set by name falls back to `native` with one warning, and `auto` moves on to `snacks` or `native` without one. Because Claude
+draws in a real terminal pane, the quirks of Neovim's built-in terminal (rewrapping on resize, cursor position after a
+toggle, terminal-mode keys) do not apply.
 
 ### External Terminal Provider
 
@@ -1106,7 +1150,8 @@ The plugin runs the CLI through a [terminal provider](./lua/claudecode/terminal/
 - `dev-config.lua` returns a lazy.nvim plugin spec for local development: `"coder/claudecode.nvim"` with `dev = true`, a
   `cmd` list of `:ClaudeCode*` command stubs (it omits `ClaudeCodeSendText`), `<leader>a*` `keys` mappings, and `opts` that set only
   `focus_after_send = true` [dev-config.lua:return]. The plugin never `require`s it. It has no side effects until a user
-  symlinks it into a Neovim config (see the comment at the top of the file).
+  symlinks it into a Neovim config (see the comment at the top of the file). The `netrw`, `oil`, `mini-files`, `nvim-tree`
+  and `pane-providers` fixtures symlink it as `lua/plugins/dev-claudecode.lua`, so a change to it changes those fixtures.
 
 ### Subdirectories & System Boundaries
 
@@ -1116,7 +1161,7 @@ The plugin runs the CLI through a [terminal provider](./lua/claudecode/terminal/
 - lua/claudecode/server: [./lua/claudecode/server/README.md](./lua/claudecode/server/README.md) - Pure-Lua RFC 6455
   WebSocket and JSON-RPC 2.0 MCP server on `vim.loop` TCP, with auth-token-checked upgrade and a keep-alive ping timer.
 - lua/claudecode/terminal: [./lua/claudecode/terminal/README.md](./lua/claudecode/terminal/README.md) - Terminal
-  providers (native, snacks, external, none) and `paste_fix` for Neovim < 0.12.2.
+  providers (native, snacks, rex, ghostty, external, none) and `paste_fix` for Neovim < 0.12.2.
 - lua/claudecode/tools: [./lua/claudecode/tools/README.md](./lua/claudecode/tools/README.md) - MCP tool registry: 10 tools
   in `tools/list` plus the hidden `close_tab`. `openDiff` runs in a coroutine and defers its response.
 - plugin: [./plugin/README.md](./plugin/README.md) - Runtime loader: Neovim >= 0.8.0 check, `vim.g.loaded_claudecode`

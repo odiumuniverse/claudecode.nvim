@@ -1,6 +1,8 @@
 # CLAUDE.md
 
-This file provides context for Claude Code when working with this codebase.
+This file provides context for Claude Code when working with this codebase. The repository conventions for code shape, testing and commits are in AGENTS.md:
+
+@AGENTS.md
 
 ## Project Overview
 
@@ -42,18 +44,16 @@ Upstream: `fork/sync.sh` merges `upstream/main` and deletes the files in `fork/c
 
 ### Build Commands
 
-- `mise run all` - **RECOMMENDED**: Run formatting, linting, and testing (complete validation)
+- `mise run all` - Run formatting, linting, and testing (complete validation)
 - `mise run test` - Run all tests using busted with coverage
 - `mise run check` - Check Lua syntax and run luacheck
 - `mise run format` - Format code with treefmt
-- `mise run clean` - Remove generated test files
+- `mise run clean` - Remove generated coverage files
 - `mise tasks` - List available tasks
-
-**Best Practice**: Always use `mise run all` at the end of editing sessions for complete validation.
 
 ### Development with mise
 
-The dev toolchain is provisioned by [mise](https://mise.jdx.dev) (see `mise.toml`), which replaced the former Nix flake devShell.
+The dev toolchain is provisioned by [mise](https://mise.jdx.dev) (see `mise.toml`).
 
 - `mise install` - Install all tools (Neovim, LuaJIT, formatters, etc.)
 - `mise run setup` - Build the Lua test rocks (busted/luacheck/luacov) into `./.luarocks`
@@ -76,6 +76,9 @@ The `fixtures/` directory contains test Neovim configurations for verifying plug
 - `nvim-tree` - Tests with nvim-tree.lua file explorer
 - `oil` - Tests with oil.nvim file explorer
 - `mini-files` - Tests with mini.files file explorer
+- `snacks-explorer` - Tests with the snacks.nvim explorer
+- `snacks-picker` - Tests with the snacks.nvim picker
+- `pane-providers` - Claude in a native pane beside Neovim: `vv pane-providers` in a Rex terminal, or `CLAUDECODE_PROVIDER=ghostty vv pane-providers` in Ghostty (`minimal.lua` there runs without lazy.nvim)
 
 **Usage**: `source fixtures/nvim-aliases.sh && vv oil` starts Neovim with oil.nvim configuration
 
@@ -107,9 +110,9 @@ The WebSocket server implements secure authentication using:
 - **Lock File Discovery**: Tokens stored in `~/.claude/ide/[port].lock` for Claude CLI
 - **MCP Compliance**: Follows official Claude Code IDE authentication protocol
 
-### MCP Tools Architecture (✅ FULLY COMPLIANT)
+### MCP Tools Architecture
 
-**Complete VS Code Extension Compatibility**: All tools now implement identical behavior and output formats as the official VS Code extension.
+The tools follow the official VS Code extension's names, parameters and output formats (see `docs/PROTOCOL.md`). `executeCode` (Jupyter) is not implemented.
 
 **MCP-Exposed Tools** (with JSON schemas):
 
@@ -137,6 +140,12 @@ The WebSocket server implements secure authentication using:
 - **Snacks.nvim**: `terminal/snacks.lua` - Advanced terminal with floating windows
 - **Native**: `terminal/native.lua` - Built-in Neovim terminal as fallback
 
+**Multiplexer Panes** (a native pane beside Neovim's, managed by the plugin):
+
+- **Rex Provider**: `terminal/rex.lua` - A Rex block beside Neovim's block, through the `rex` CLI (hide = detach the block)
+- **Ghostty Provider**: `terminal/ghostty.lua` - A Ghostty split beside Neovim's, through AppleScript, macOS only (hide = zoom Neovim's split)
+- Both are built by `terminal/pane.lua` from a small backend, and implement the optional `send_text` provider function that `send_to_terminal` uses
+
 **External Terminals** (separate applications):
 
 - **External Provider**: `terminal/external.lua` - Launches Claude in external terminal apps
@@ -146,7 +155,7 @@ The WebSocket server implements secure authentication using:
 ```lua
 opts = {
   terminal = {
-    provider = "external",  -- "auto", "snacks", "native", or "external"
+    provider = "external",  -- "auto", "snacks", "native", "rex", "ghostty", "external", or "none"
     external_terminal_cmd = "alacritty -e %s"  -- Required for external provider
   }
 }
@@ -157,7 +166,7 @@ opts = {
 - `lua/claudecode/init.lua` - Main entry point and setup
 - `lua/claudecode/config.lua` - Configuration management
 - `plugin/claudecode.lua` - Plugin loader with version checks
-- `tests/` - Comprehensive test suite with unit, component, and integration tests
+- `tests/` - Test suite: unit, integration and top-level `*_test.lua` tests
 
 ### Autocmd Events
 
@@ -177,9 +186,9 @@ The plugin emits `User` autocmds (not config fields) that integrations can hook:
 
 ### VS Code Extension Compatibility
 
-claudecode.nvim implements **100% feature parity** with Anthropic's official VS Code extension:
+claudecode.nvim implements the official VS Code extension's tools except `executeCode`:
 
-- **Identical Tool Set**: All 10 VS Code tools implemented
+- **Tool Set**: `openFile`, `openDiff`, the selection, editor and document tools, `closeAllDiffTabs`, `getDiagnostics`, and the internal `close_tab` (`docs/PROTOCOL.md` lists the extension's full set)
 - **Compatible Formats**: Output structures match VS Code extension exactly
 - **Behavioral Consistency**: Same parameter handling and response patterns
 - **Error Compatibility**: Matching error codes and messages
@@ -189,16 +198,15 @@ claudecode.nvim implements **100% feature parity** with Anthropic's official VS 
 Run `mise run test` to verify MCP compliance:
 
 - **Tool Format Validation**: All tools return proper MCP structure
-- **Schema Compliance**: JSON schemas validated against VS Code specs
 - **Integration Testing**: End-to-end MCP message flow verification
 
 ## Testing Architecture
 
-Tests are organized in three layers:
+Tests are organized in three groups:
 
 - **Unit tests** (`tests/unit/`) - Test individual functions in isolation
-- **Component tests** (`tests/component/`) - Test subsystems with controlled environment
 - **Integration tests** (`tests/integration/`) - End-to-end functionality with mock Claude client
+- **Top-level tests** (`tests/*_test.lua`) - Older suites for the config, lock file, selection tracking and server
 
 Test files follow the pattern `*_spec.lua` or `*_test.lua` and use the busted framework.
 
@@ -223,18 +231,9 @@ mise run test  # Recommended for complete validation
 
 **Coverage Metrics**:
 
-- **320+ tests** covering all MCP tools and core functionality
 - **Unit Tests**: Individual tool behavior and error cases
 - **Integration Tests**: End-to-end MCP protocol flow
 - **Format Tests**: MCP compliance and VS Code compatibility
-
-### Test Organization Principles
-
-- **Isolation**: Each test should be independent and not rely on external state
-- **Mocking**: Use comprehensive mocking for vim APIs and external dependencies
-- **Coverage**: Aim for both positive and negative test cases, edge cases included
-- **Performance**: Tests should run quickly to encourage frequent execution
-- **Clarity**: Test names should clearly describe what behavior is being verified
 
 ## Authentication Testing
 
@@ -297,9 +296,6 @@ Enable detailed authentication logging by setting:
 ```lua
 require("claudecode").setup({
   log_level = "debug",  -- Shows auth token generation, validation, and failures
-  diff_opts = {
-    keep_terminal_focus = true,  -- If true, moves focus back to terminal after diff opens
-  },
 })
 ```
 
@@ -309,7 +305,7 @@ require("claudecode").setup({
 
 The `diff_opts` configuration allows you to customize diff behavior:
 
-- `layout` ("vertical"|"horizontal", default: `"vertical"`) - Whether the diff panes open in a vertical or horizontal split.
+- `layout` ("vertical"|"horizontal"|"unified", default: `"vertical"`) - Whether the diff panes open in a vertical or horizontal split, or as one unified view.
 - `keep_terminal_focus` (boolean, default: `false`) - When enabled, keeps focus in the Claude Code terminal when a diff opens instead of moving focus to the diff buffer. This allows you to continue using terminal keybindings like `<CR>` for accepting/rejecting diffs without accidentally triggering other mappings.
 - `open_in_new_tab` (boolean, default: `false`) - Open diffs in a new tab instead of the current tab.
 - `hide_terminal_in_new_tab` (boolean, default: `false`) - When opening diffs in a new tab, do not show the Claude terminal split in that new tab. The terminal remains in the original tab, giving maximum screen estate for reviewing the diff.
@@ -326,7 +322,7 @@ The plugin also emits `User` autocmds `ClaudeCodeDiffOpened` (data: `tab_name`, 
 ```lua
 require("claudecode").setup({
   diff_opts = {
-    layout = "vertical", -- "vertical" or "horizontal"
+    layout = "vertical", -- "vertical", "horizontal" or "unified"
     keep_terminal_focus = true, -- If true, moves focus back to terminal after diff opens
     open_in_new_tab = true, -- Open diff in a separate tab
     hide_terminal_in_new_tab = true, -- In the new tab, do not show Claude terminal
@@ -371,12 +367,11 @@ Log levels for authentication events:
 ### Performance Optimizations
 
 - Selection tracking is debounced (100 ms) to reduce overhead. Leaving visual mode, editing or consuming the held text, and moving the cursor away from a held selection report at once. So does a change to the held text while you are in the Claude terminal (a reload, a plugin's edit): a listener from `nvim_buf_attach` on its buffer sees it, because `TextChanged` fires only for the current buffer
-- WebSocket frame processing optimized for JSON-RPC payload sizes
-- Connection pooling and cleanup to prevent resource leaks
+- A keep-alive ping timer closes a client that stops answering pings, and a stall check closes one that stops reading its socket
 
 ### Integration Support
 
-- Terminal integration supports both snacks.nvim and native Neovim terminal
+- Terminal integration supports the providers under "Terminal Integration Options" above
 - Compatible with popular file explorers (nvim-tree, oil.nvim, neo-tree, mini.files)
 - Visual selection tracking across different selection modes
 
@@ -420,8 +415,10 @@ gh release create vX.Y.Z --repo odiumuniverse/claudecode.nvim --verify-tag --not
 
 **Adding New Integrations** (file explorers, terminals, etc.):
 
-1. **Implement Integration**: Add support in relevant modules (e.g., `lua/claudecode/tools/`)
-2. **Create Fixture Configuration**: **REQUIRED** - Add a complete Neovim config in `fixtures/[integration-name]/`
+1. **Implement Integration**: Add support in relevant modules. Each one names its filetypes or provider names in several places:
+   - File explorer: the extractor in `lua/claudecode/integrations.lua` and `get_tree_state` in `lua/claudecode/visual_commands.lua`; the filetype in both `is_tree_buffer` lists in `lua/claudecode/init.lua`, so `:ClaudeCodeTreeAdd` routes to it; and in the window skip lists in `lua/claudecode/diff.lua` and `lua/claudecode/tools/open_file.lua`, so diffs and `openFile` never open in the explorer's window
+   - Terminal provider: the module in `lua/claudecode/terminal/`, a branch for its name in `get_provider` (`lua/claudecode/terminal.lua`; without one it falls back to native), and its name in the provider check of `terminal.setup` (same file), in `ClaudeCodeTerminalProviderName` (`lua/claudecode/types.lua`) and in `lua/claudecode/health.lua`. A pane provider also goes in `PANE_PROVIDERS` (`lua/claudecode/terminal/pane.lua`) and, for `auto` to pick it, in the `{ "rex", "ghostty" }` order lists of `get_provider` and `health.lua`
+2. **Create Fixture Configuration**: Add a complete Neovim config in `fixtures/[integration-name]/`, so the integration can be tested by hand
 3. **Test Integration**: Use fixture to verify functionality with `vv [integration-name]`
 4. **Update Documentation**: Add integration to fixtures list and relevant tool documentation
 5. **Run Full Test Suite**: Ensure `mise run all` passes with new integration
@@ -468,7 +465,7 @@ error({
 
 ### Code Quality Standards
 
-- **Test Coverage**: Maintain comprehensive test coverage (currently **320+ tests**, 100% success rate)
+- **Test Coverage**: Add tests for new behavior; the whole suite passes
 - **Zero Warnings**: All code must pass luacheck with 0 warnings/errors
 - **MCP Compliance**: All tools must return proper MCP format with JSON-stringified content
 - **VS Code Compatibility**: New tools must match VS Code extension behavior exactly
