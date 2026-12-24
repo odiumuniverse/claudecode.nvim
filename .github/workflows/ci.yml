@@ -34,7 +34,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y build-essential libreadline-dev unzip
 
       - name: Set up mise
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           # Pinned as upstream does: the action adds --locked, and its rules change between mise releases
           # (2026.11.0 started to require a checksum). sha256 is the linux-x64 mise binary of the release.
@@ -76,7 +76,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y build-essential libreadline-dev unzip
 
       - name: Set up mise
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           # Pinned, as in unit-tests.
           version: 2026.11.5
@@ -115,7 +115,7 @@ jobs:
       # Neovim pinned in mise.toml, as in the jobs above. rhysd/action-setup-vim broke on the
       # Ubuntu 26 runners (EXDEV renaming its download across devices).
       - name: Set up Neovim with mise
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: neovim
           # Pinned, as in unit-tests.
