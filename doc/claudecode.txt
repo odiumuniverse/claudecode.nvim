@@ -15,6 +15,7 @@ CONTENTS                                                 *claudecode-contents*
       Reverts and Claude ........................... |claudecode-review-notes|
       Hooks and state .............................. |claudecode-review-state|
     Review before write ..................... |claudecode-review-before-write|
+    Claude's plan .......................................... |claudecode-plan|
     Worktrees .......................................... |claudecode-worktree|
     Zen mode ................................................ |claudecode-zen|
     Claude in a pane ....................................... |claudecode-pane|
@@ -53,7 +54,8 @@ Claude's permission mode picks the review; shift+tab in Claude switches it.
     Auto, `dontAsk`,       Claude writes; the changes wait as hunks
     `bypassPermissions`    (|claudecode-review|).
     Accept edits         Claude writes; the edit is kept without review.
-    Plan                 No review.
+    Plan                 The plan opens in Neovim for notes; no review of
+                         edits (|claudecode-plan|).
 
 In Manual mode the plugin asks about every edit, even one your settings
 allow. `:ClaudeCode --permission-mode manual` starts Claude in Manual mode
@@ -97,10 +99,20 @@ several. Reverting a file Claude created deletes it. A file with unsaved
 edits is not reverted from the list. The picker is set by
 |claudecode-review.picker|.
 
+                                                    *claudecode-review-all*
+`:edit claude://review` (`<leader>aK`) shows every hunk of every file in one
+buffer, as a diff with three lines of context. `cs` and `cx` keep or revert
+the hunk under the cursor, `cS` and `cX` the whole file, `]k` and `[k` go
+from hunk to hunk, <CR> opens the file at the hunk. A revert writes the file
+and tells Claude, as in the file. The buffer follows Claude's edits.
+
                                                  *claudecode-review-status*
 `require("claudecode.review.controller").status()` gives "review: 2 files"
 for a statusline, or "" when nothing waits. The LazyVim spec adds it to
-lualine.
+lualine. In front of the count it says what Claude does: "Claude: working",
+"Claude: 2/5 Writing tests" while Claude keeps a task list, "Claude: waiting
+for you" at its permission prompt, "Claude: done" until you go to its
+terminal. When Claude is done out of sight, `vim.notify` says so.
 
 ------------------------------------------------------------------------------
 WHAT GETS REVIEWED                                   *claudecode-review-scope*
@@ -132,7 +144,10 @@ Claude writes, unless they hold unsaved edits.
 NOTES FOR CLAUDE                                            *claudecode-notes*
 
 `cr` on a line, or `<leader>an` on a selection, opens a box under it. <CR>
-saves the note, <S-CR> or <C-s> sends every note, <Esc> drops it. `cR`
+saves the note, <S-CR> or <C-s> sends every note, <Esc> drops it. The keys
+work in any file, also on code Claude never touched: say what to change, and
+Claude's edit comes back as hunks. Claude gets that code as it is, and the
+code of its own changes as a diff. `cR`
 (|:ClaudeCodeReviewSend|) sends from anywhere, and <S-CR> in Normal mode in a
 file under review. Notes survive restarts. `<leader>an` in Normal mode
 (|:ClaudeCodeReviewNotes|) lists them before you send. Claude in a pane
@@ -168,12 +183,24 @@ a reason, and Claude reworks it in the same turn. Zen steps aside while you
 decide. `review.before_write = false` keeps upstream's diff views.
 
 ==============================================================================
+CLAUDE'S PLAN                                                *claudecode-plan*
+
+When Claude in Plan mode asks you to approve its plan, the plan file opens in
+the editor window. `cr` leaves a note on a line of it, as on code, and `cR`
+or <S-CR> sends the notes into Claude's dialog as "Tell Claude what to
+change": Claude rewrites the plan in the same turn, and the window shows the
+new one. You approve the plan in Claude's own dialog, which also picks the
+mode Claude goes on in; the window then goes back to your file, and zen comes
+back. With Claude in a pane (|claudecode-pane|) the notes go to the clipboard
+for you to paste into the dialog.
+
+==============================================================================
 ZEN MODE                                                      *claudecode-zen*
 
 |:ClaudeCodeZen| and `<M-z>` put Claude full screen in a tab of its own and
 bring you back. Zen hides the tabline, counts the files waiting for review,
-and steps aside for a proposal. It needs Claude inside Neovim, not in a pane
-beside it (|claudecode-pane|).
+and steps aside for a proposal or a plan. It needs Claude inside Neovim, not
+in a pane beside it (|claudecode-pane|).
 
                                                            *claudecode-zen-cz*
 `bin/cz` opens Neovim straight into zen:
@@ -267,10 +294,10 @@ review.keymaps.first                         *claudecode-review.keymaps.first*
     Type: string or false. Default: `"[K"`.
 
 review.keymaps.note                           *claudecode-review.keymaps.note*
-    Type: string or false. Default: `"cr"`.
+    Type: string or false. Default: `"cr"`. In every file.
 
 review.keymaps.note_range               *claudecode-review.keymaps.note_range*
-    Type: string or false. Default: `"<leader>an"`. Visual mode.
+    Type: string or false. Default: `"<leader>an"`. Visual mode, every file.
 
 review.keymaps.keep_range               *claudecode-review.keymaps.keep_range*
     Type: string or false. Default: `"<leader>ak"`. Visual mode.

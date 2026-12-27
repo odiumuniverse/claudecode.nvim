@@ -534,12 +534,14 @@ end
 ---What waits for you as a short text for a statusline: "review: 2 files · 3 notes", or "" when
 ---nothing waits, so that a statusline component disappears. Called without counts, as a statusline
 ---does, it starts with the hint of the hunk under the cursor when that went to the statusline
----(`hint_overflow`); zen passes its counts and keeps its counter short.
+---(`hint_overflow`), then what Claude does ("Claude: working"); zen passes its counts and keeps its
+---counter short, with Claude in front of you anyway.
 ---@param files? integer Files waiting for review; the controller's count by default
 ---@param notes? integer Notes not sent yet
 ---@return string
 function M.status(files, notes)
-  local hint = files == nil and require("claudecode.review.render").overflowing_hint(vim.api.nvim_get_current_buf())
+  local statusline = files == nil
+  local hint = statusline and require("claudecode.review.render").overflowing_hint(vim.api.nvim_get_current_buf())
   files = files or #state.pending
   notes = notes or require("claudecode.review.notes").count()
   local parts = {}
@@ -549,11 +551,12 @@ function M.status(files, notes)
   if notes > 0 then
     parts[#parts + 1] = ("%d %s"):format(notes, notes == 1 and "note" or "notes")
   end
-  local counts = #parts > 0 and ("review: " .. table.concat(parts, " · ")) or ""
-  if hint then
-    return counts == "" and hint or (hint .. " · " .. counts)
-  end
-  return counts
+  local out = {}
+  out[#out + 1] = hint or nil
+  local claude = statusline and require("claudecode.review.bridge").activity() or ""
+  out[#out + 1] = claude ~= "" and claude or nil
+  out[#out + 1] = #parts > 0 and ("review: " .. table.concat(parts, " · ")) or nil
+  return table.concat(out, " · ")
 end
 
 ---Open the file after (or before) the one in `bufnr` among the files waiting for review, at its
@@ -627,8 +630,9 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd("BufReadPost", {
     group = state.group,
     callback = function(ev)
-      M.attach_if_pending(ev.buf)
+      -- Notes first: the review keeps their keys and gives them back once every hunk is decided.
       require("claudecode.review.notes").attach(ev.buf)
+      M.attach_if_pending(ev.buf)
     end,
   })
   vim.api.nvim_create_autocmd("BufWritePost", {

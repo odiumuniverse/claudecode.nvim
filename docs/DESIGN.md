@@ -30,6 +30,7 @@ The provider gets the diff even when the file's buffer has unsaved edits, fires 
 
 - **Manual.** `PreToolUse` of the edit tools answers `ask`, which beats `permissions.allow`; without it an allowed Edit never reaches `openDiff`. Bash is never asked about.
 - **Accept edits and plan.** No base is taken; an edit of a file that has one is carried into it (`hunks.carry`), so waiting hunks stay.
+- **Claude's plan** (`review/plan.lua`, the user's choice of 2026-12-25: read in Neovim, answer in Claude's dialog). `PreToolUse` of ExitPlanMode sends the plan's path and text; the plan opens in the editor window, from the text, since Claude may write the file only after the hook. Claude's own dialog keeps the approval and the choice of mode. While it asks, `cR` types the notes into "Tell Claude what to change" with bracketed paste (`dialog.answer_plan`): Claude rewrites the plan in the same turn and asks again. `PostToolUse` of ExitPlanMode means approved: the window goes back to your file. `Stop` and `UserPromptSubmit` end the asking (Esc, an answer typed in Claude; after Esc no `Stop` comes, so the next prompt ends it), but not the session: when Claude asks again, the approval still gives the window back to your file. A paste the dialog did not take, with the dialog still on screen, leaves the notes and puts the message in the clipboard: typed into the menu, "1. …" would pick an option.
 - **A mode that changes between the two hooks of one call** (shift+tab, "Yes, and switch to accept edits"): the edit goes without review if either hook saw accept edits.
 - **Neovim hears of every file Claude wrote,** in every mode, so open buffers reload.
 
@@ -46,12 +47,14 @@ The provider gets the diff even when the file's buffer has unsaved edits, fires 
 
 17. **Our own extmark engine** on `vim.text.diff`: deleted lines as red virtual lines above, added lines green, changed words lit. The hint `2/5  cs keep · cx revert · cr note` moves above the hunk or to the statusline when the line has no room (`review.hint_overflow`). Added lines are a range highlight, not `line_hl_group`, which hides the changed words.
 18. **We leave the sign column to gitsigns.**
-19. **The list of files** (`<leader>ak`) uses LazyVim's picker, else snacks.picker, fzf-lua, `vim.ui.select`. Counts come first and the path last, so a long path cannot push them off. Reverting a new file deletes it and its empty folders. A file with unsaved edits is not reverted from the list. **The list of notes** (`<leader>an`) shows every note with its code before you send.
+19. **The list of files** (`<leader>ak`) uses LazyVim's picker, else snacks.picker, fzf-lua, `vim.ui.select`. Counts come first and the path last, so a long path cannot push them off. Reverting a new file deletes it and its empty folders. A file with unsaved edits is not reverted from the list. **The list of notes** (`<leader>an`) shows every note with its code before you send. **`claude://review`** (`<leader>aK`, the user's choice of 2026-12-25) shows every hunk of every file in one buffer; `cs`/`cx` there decide through the engine on the file's buffer, loaded for it, so a revert tells Claude as in the file. A hunk is taken by its content, not its number: when the file changed since the drawing, nothing is decided.
 20. **Keys** all start with a key after which Neovim waits anyway (`c`, `]`, `[`, `<leader>`), so nothing delays `k` or `K`. In a buffer under review `c` reads its next key without a timeout; any other key goes back as `c`. Visual `<leader>ak`/`<leader>ax` take part of a hunk, cut as gitsigns stages one. After `cs`/`cx` the cursor moves on; `]k` past the last hunk opens the next file.
 21. **Disk:** `cx` writes at once with `noautocmd` (no format-on-save), then fires `BufWritePost`. A file changed on disk since loading is not overwritten.
 22. **Claude learns what you reverted:** a summary goes in `additionalContext` of the next hook, `PostToolUse` or `UserPromptSubmit`, to the sessions that edited the file only. The CLI itself tells the model nothing useful.
 
     **Notes for Claude** open a box under the line; the code moves down. Saved notes stay drawn as dimmed boxes. Shift+Enter or `cR` sends every note in one message, the code as a ` ```diff ` block, through `terminal.send_to_terminal`; without a Claude terminal it goes to the clipboard. A note's line follows the file on disk. Notes go when Claude's change is gone without review.
+
+    **Notes on any code** (as Cursor's Cmd+K, the user's choice of 2026-12-25): `cr` and `<leader>an` work in every file with a name, so Claude's edit of code it never touched comes back as hunks. A note away from Claude's edits goes as a plain code block in the file's language, without its common indent. In a file under review the review keeps the keys and gives them back once every hunk is decided, so the notes attach on `BufReadPost` before the review does. After `c`, which-key waits only `timeoutlen` outside review: a slow `c`, `r` does nothing there (accepted).
 
 23. **State lives on disk** in `stdpath("state")/claudecode/review/<sha256 of the project root>/`; hunks are recomputed, never stored.
 
@@ -60,6 +63,8 @@ The provider gets the diff even when the file's buffer has unsaved edits, fires 
 24. **Hooks are Lua scripts run with `nvim --clean --headless -l`,** so LazyVim does not load on every edit. They reach Neovim through `CLAUDECODE_NVIM` or `$NVIM`.
 25. **Only Claude started from Neovim gets hooks:** `claude --settings <file>`. The file is named after this Neovim binary and plugin copy, so a second copy cannot rewrite the first one's hooks.
 26. **`--settings` hooks add to yours.** The same file sets `preferredNotifChannel = "notifications_disabled"`, and a `Notification` hook shows Claude's notifications with `vim.notify`: under some multiplexers Claude's OSC 99 showed up as text over its prompt.
+
+**Claude's state in the statusline** (`bridge.activity`, the user's choice of 2026-12-25: a notification only when Claude is out of sight). `UserPromptSubmit` and every `PostToolUse` mean working; `Stop` means done, until you enter Claude's terminal, and nothing when the cursor is already there; a `permission_prompt` or `elicitation_dialog` notification means waiting. The task in progress comes from `PostToolUse` of TaskCreate, TaskUpdate and TodoWrite, which pass their input and response along (shapes of Claude Code 2.1.352). `idle_prompt` comes about a minute after an Esc, which sends no `Stop`.
 
 ## Zen mode
 
@@ -101,7 +106,8 @@ review/text.lua       bytes ↔ lines, encodings
 review/summary.lua    the revert summary for Claude
 review/controller.lua glue between hooks, store and engine
 review/bridge.lua     a hook's message in the editor
-review/picker.lua     lists of files and notes
+review/picker.lua     lists of files and notes, claude://review
+review/plan.lua       Claude's plan in the editor window
 review/provider.lua   review before write
 review/dialog.lua     Claude's permission dialog
 review/notes.lua      notes; review/note_box.lua the box

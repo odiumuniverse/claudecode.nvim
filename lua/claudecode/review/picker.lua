@@ -825,4 +825,308 @@ function M.show_notes(backend)
   end
 end
 
+-- claude://review: every change waiting for review in one buffer, decided there. -----------------
+
+local OVERVIEW = "claude://review"
+local CONTEXT = 3
+local overview_ns = vim.api.nvim_create_namespace("claudecode_review_overview")
+
+---@type ClaudeCodeReviewKeymaps
+local keys = {}
+
+---@class ClaudeCodeOverviewEntry
+---@field path string
+---@field hunk ClaudeCodeHunk|nil nil on the line that names the file
+
+---What the overview shows on each of its lines.
+---@type table<integer, ClaudeCodeOverviewEntry>
+local overview_entries = {}
+
+---The hunks of a file and its lines now: the review's own when the file is open under review, so
+---that a decision here takes the hunk you see; else the file on disk against its base.
+---@param path string
+---@param base string The base's bytes
+---@return ClaudeCodeHunk[] hunks
+---@return string[] cur
+local function hunks_of(path, base)
+  local buf = loaded_buf(path)
+  if buf and engine().is_attached(buf) then
+    return engine().hunks(buf), vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  end
+  -- As `:edit` would read them, so that the hunks match the review's once the buffer loads: the
+  -- encoding of the file, and CRLF endings as 'fileformat' dos.
+  local bytes = read_file(path) or ""
+  local enc, bomb = text.detect(bytes ~= "" and bytes or base)
+  local dos = bytes:find("\r\n", 1, true) ~= nil and not bytes:find("[^\r]\n") and not bytes:find("^\n")
+  local before = text.to_lines(text.decode_as(base, enc, bomb), dos)
+  local cur = text.to_lines(text.decode_as(bytes, enc, bomb), dos)
+  return require("claudecode.review.hunks").compute(before, cur), cur
+end
+
+---Draw the overview into `buf`: a line per file, its hunks below it in unified diff with three lines
+---of context.
+---@param buf integer
+local function draw_overview(buf)
+  local out, marks, map = {}, {}, {}
+  local function add(line, hl, entry)
+    out[#out + 1] = line
+    marks[#out] = hl
+    map[#out] = entry
+  end
+  local store = controller().store()
+  local files, total = {}, 0
+  for _, path in ipairs(store and controller().pending() or {}) do
+    local base = store:get(path)
+    if base then
+      local hunks, cur = hunks_of(path, base.text)
+      if #hunks > 0 then
+        files[#files + 1] = { path = path, hunks = hunks, cur = cur }
+        total = total + #hunks
+      end
+    end
+  end
+  add(("Claude's changes · %s · %s"):format(plural(#files, "file"), plural(total, "hunk")), "Title")
+  local hint = {}
+  for _, pair in ipairs({
+    { keys.keep, "keep" },
+    { keys.revert, "revert" },
+    { keys.keep_all, "keep file" },
+    { keys.revert_all, "revert file" },
+    { "<CR>", "open" },
+  }) do
+    if pair[1] then
+      hint[#hint + 1] = pair[1] .. " " .. pair[2]
+    end
+  end
+  add(table.concat(hint, " · "), "ClaudeCodeReviewHint")
+  for _, file in ipairs(files) do
+    local added, removed = 0, 0
+    for _, hunk in ipairs(file.hunks) do
+      added, removed = added + hunk.cur_count, removed + hunk.base_count
+    end
+    add("")
+    add(
+      ("%s  +%d -%d"):format(vim.fn.fnamemodify(file.path, ":~:."), added, removed),
+      "Directory",
+      { path = file.path }
+    )
+    local shown = 0 -- the last line of the file shown as context
+    for _, hunk in ipairs(file.hunks) do
+      local entry = { path = file.path, hunk = hunk }
+      local before = hunk.cur_count > 0 and hunk.cur_start - 1 or hunk.cur_start
+      local after = hunk.cur_count > 0 and hunk.cur_start + hunk.cur_count or hunk.cur_start + 1
+      add(
+        ("@@ -%d,%d +%d,%d @@"):format(hunk.base_start, hunk.base_count, hunk.cur_start, hunk.cur_count),
+        "ClaudeCodeReviewHint",
+        entry
+      )
+      for row = math.max(before - CONTEXT + 1, shown + 1, 1), before do
+        add(" " .. file.cur[row], nil, entry)
+      end
+      for _, line in ipairs(hunk.base_lines) do
+        add("-" .. line, "ClaudeCodeReviewDelete", entry)
+      end
+      for _, line in ipairs(hunk.cur_lines) do
+        add("+" .. line, "ClaudeCodeReviewAdd", entry)
+      end
+      shown = math.min(after + CONTEXT - 1, #file.cur)
+      for row = after, shown do
+        add(" " .. file.cur[row], nil, entry)
+      end
+    end
+  end
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, out)
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].modified = false
+  vim.api.nvim_buf_clear_namespace(buf, overview_ns, 0, -1)
+  for row, hl in pairs(marks) do
+    vim.api.nvim_buf_set_extmark(buf, overview_ns, row - 1, 0, { line_hl_group = hl })
+  end
+  overview_entries = map
+end
+
+---The first line of each hunk in the overview, top to bottom.
+---@param buf integer
+---@return integer[]
+local function hunk_rows(buf)
+  local rows = {}
+  for row = 1, vim.api.nvim_buf_line_count(buf) do
+    local entry = overview_entries[row]
+    if entry and entry.hunk and entry ~= overview_entries[row - 1] then
+      rows[#rows + 1] = row
+    end
+  end
+  return rows
+end
+
+---Redraw the overview where it is loaded. A cursor on a hunk stays on the hunk of the same number,
+---so that after a decision it rests on the next one.
+local function redraw_overview()
+  local buf = vim.fn.bufnr(OVERVIEW)
+  local wins = buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) and vim.fn.win_findbuf(buf) or {}
+  -- Out of sight it waits for BufWinEnter: every change you type in a file under review lands here.
+  if #wins == 0 then
+    return
+  end
+  local places = {}
+  for _, win in ipairs(wins) do
+    local row = vim.api.nvim_win_get_cursor(win)[1]
+    local entry = overview_entries[row]
+    local number = entry and entry.hunk and #vim.tbl_filter(function(r)
+      return r <= row
+    end, hunk_rows(buf))
+    places[win] = { row = row, number = number }
+  end
+  draw_overview(buf)
+  local rows = hunk_rows(buf)
+  for win, place in pairs(places) do
+    local row = place.number and rows[math.min(place.number, #rows)] or place.row
+    vim.api.nvim_win_set_cursor(win, { math.min(row, vim.api.nvim_buf_line_count(buf)), 0 })
+  end
+end
+
+---Keep or revert, from the overview, the hunk or the file under the cursor. A hunk is decided by the
+---review on the file's buffer, loaded for it, so a revert tells Claude and writes the file as `cx`
+---in the file does.
+---@param how "keep"|"revert"
+---@param whole boolean The whole file of the line
+local function decide_in_overview(how, whole)
+  local entry = overview_entries[vim.api.nvim_win_get_cursor(0)[1]]
+  if not entry then
+    return
+  end
+  local path = entry.path
+  local deleted = vim.uv.fs_stat(path) == nil and not (controller().store():get(path) or {}).new_file
+  if whole or not entry.hunk or deleted then
+    if how == "keep" then
+      M.keep_files({ path })
+    else
+      M.revert_files({ path })
+    end
+    redraw_overview()
+    return
+  end
+  if controller().in_doubt(path) then
+    return
+  end
+  local file_buf = loaded_buf(path)
+  if not file_buf then
+    file_buf = vim.fn.bufadd(path)
+    vim.fn.bufload(file_buf)
+  end
+  if not engine().is_attached(file_buf) then
+    controller().attach_if_pending(file_buf)
+  end
+  local rel = vim.fn.fnamemodify(path, ":~:.")
+  if how == "revert" and vim.bo[file_buf].modified then
+    vim.notify("claudecode: " .. rel .. " has unsaved edits; save or drop them first", vim.log.levels.WARN)
+    return
+  end
+  local index
+  for i, hunk in ipairs(engine().is_attached(file_buf) and engine().hunks(file_buf) or {}) do
+    if
+      hunk.base_start == entry.hunk.base_start
+      and hunk.cur_start == entry.hunk.cur_start
+      and vim.deep_equal(hunk.base_lines, entry.hunk.base_lines)
+      and vim.deep_equal(hunk.cur_lines, entry.hunk.cur_lines)
+    then
+      index = i
+      break
+    end
+  end
+  if not index then
+    -- The file changed since the overview was drawn.
+    redraw_overview()
+    vim.notify("claudecode: " .. rel .. " changed; look at the hunk again", vim.log.levels.WARN)
+    return
+  end
+  if how == "keep" then
+    engine().keep(file_buf, index)
+  else
+    engine().revert(file_buf, index)
+  end
+  redraw_overview()
+end
+
+---Set up claude://review: `:edit claude://review` shows every change waiting for review.
+---@param opts { keymaps: ClaudeCodeReviewKeymaps }
+function M.setup(opts)
+  keys = opts.keymaps
+  local group = vim.api.nvim_create_augroup("ClaudeCodeReviewOverview", { clear = true })
+  vim.api.nvim_create_autocmd("BufReadCmd", {
+    group = group,
+    pattern = OVERVIEW,
+    callback = function(ev)
+      vim.bo[ev.buf].buftype = "nofile"
+      vim.bo[ev.buf].bufhidden = "hide"
+      vim.bo[ev.buf].swapfile = false
+      vim.bo[ev.buf].filetype = "claudecode-review"
+      require("claudecode.review.render").setup()
+      controller().refresh_pending()
+      draw_overview(ev.buf)
+      local function map(lhs, fn, desc)
+        if lhs then
+          vim.keymap.set("n", lhs, fn, { buffer = ev.buf, desc = "Claude: " .. desc, nowait = true })
+        end
+      end
+      map(keys.keep, function()
+        decide_in_overview("keep", false)
+      end, "keep the hunk")
+      map(keys.revert, function()
+        decide_in_overview("revert", false)
+      end, "revert the hunk")
+      map(keys.keep_all, function()
+        decide_in_overview("keep", true)
+      end, "keep the file")
+      map(keys.revert_all, function()
+        decide_in_overview("revert", true)
+      end, "revert the file")
+      map(keys.next, function()
+        local row = vim.api.nvim_win_get_cursor(0)[1]
+        local target = vim.iter(hunk_rows(ev.buf)):find(function(r)
+          return r > row
+        end)
+        if target then
+          vim.api.nvim_win_set_cursor(0, { target, 0 })
+        end
+      end, "next hunk")
+      map(keys.prev, function()
+        local row = vim.api.nvim_win_get_cursor(0)[1]
+        local target = vim.iter(hunk_rows(ev.buf)):rev():find(function(r)
+          return r < row
+        end)
+        if target then
+          vim.api.nvim_win_set_cursor(0, { target, 0 })
+        end
+      end, "previous hunk")
+      map("<CR>", function()
+        local entry = overview_entries[vim.api.nvim_win_get_cursor(0)[1]]
+        if not entry then
+          return
+        end
+        if not entry.hunk then
+          return M.open(entry.path)
+        end
+        vim.cmd.edit(vim.fn.fnameescape(entry.path))
+        local count = vim.api.nvim_buf_line_count(0)
+        vim.api.nvim_win_set_cursor(0, { require("claudecode.review.hunks").anchor(entry.hunk, count), 0 })
+      end, "open the file at the hunk")
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = group,
+    pattern = OVERVIEW,
+    callback = redraw_overview,
+  })
+  -- Claude edits, you decide in a file: the overview follows.
+  vim.api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = { "ClaudeCodeReviewPending", "ClaudeCodeReviewChanged" },
+    callback = function()
+      vim.schedule(redraw_overview)
+    end,
+  })
+end
+
 return M

@@ -53,6 +53,8 @@ describe("help", function()
       "claudecode-review",
       "claudecode-review-keys",
       "claudecode-review-before-write",
+      "claudecode-review-all",
+      "claudecode-plan",
       "claudecode-zen",
       "claudecode-pane",
       "claudecode-options",

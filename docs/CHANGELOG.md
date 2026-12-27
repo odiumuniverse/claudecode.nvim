@@ -10,6 +10,10 @@ Upstream merged up to `d9ab81b` (2026-12-14): Claude can run in a Ghostty or Rex
 
 ### Added
 
+- Notes on any code: `cr` and `<leader>an` work in every file, also where Claude changed nothing, and Claude's edit comes back as hunks (`:help claudecode-notes`).
+- `:edit claude://review` (`<leader>aK` in the LazyVim spec) shows every change waiting for review in one buffer; `cs`, `cx`, `cS`, `cX` decide there, Enter opens the file at the hunk (`:help claudecode-review-all`).
+- Claude's plan opens in Neovim when Claude asks you to approve it; notes on it go into Claude's dialog as what to change (`:help claudecode-plan`).
+- The statusline says what Claude does: working, the task in progress (`2/5 Writing tests`), waiting for you, done. A turn that ends out of sight shows a notification (`:help claudecode-review-status`).
 - `terminal.provider = "ghostty"` or `"rex"`: Claude in a split of that terminal beside Neovim. Review, notes and `:ClaudeCode run` work with it (`:help claudecode-pane`).
 
 ## 1.5.0 (2026-12-09)

@@ -178,9 +178,23 @@ end
 ---hint said nothing of notes, and they went unnoticed. In a proposal the note key reverts the hunk
 ---with a reason (DESIGN p. 22), notes or not, and the hint says so.
 ---@param review ClaudeCodeReviewConfig
----@param opts? { proposal?: boolean }
+---@param opts? { proposal?: boolean, plan?: boolean }
 ---@return string|false
 function M.hint_text(review, opts)
+  -- Over the plan the hint says how to answer Claude: it stays with the hunk hint off.
+  if opts and opts.plan then
+    local plan = { "Claude's plan" }
+    if review.notes.enabled then
+      if review.keymaps.note then
+        plan[#plan + 1] = review.keymaps.note .. " note"
+      end
+      if review.notes.send_keymap then
+        plan[#plan + 1] = review.notes.send_keymap .. " sends the notes"
+      end
+    end
+    plan[#plan + 1] = "approve in Claude"
+    return table.concat(plan, " · ")
+  end
   if review.hint ~= true then
     return review.hint
   end
@@ -221,6 +235,8 @@ function M.setup(user, plugin_config)
       advance = notes.advance,
       send_keymap = notes.send_keymap,
       local_send_keymap = notes.local_send_keymap,
+      note_keymap = config.review.keymaps.note,
+      note_range_keymap = config.review.keymaps.note_range,
     } or {})
     require("claudecode.review").setup({
       keymaps = config.review.keymaps,
@@ -242,6 +258,9 @@ function M.setup(user, plugin_config)
         or nil,
     })
     require("claudecode.review.bridge").enabled = true
+    require("claudecode.review.plan").setup({
+      hint = M.hint_text(config.review, { plan = true }) --[[@as string]],
+    })
     -- Your own diff_opts.provider wins over ours.
     local diff_opts = plugin_config and plugin_config.diff_opts
     if config.review.before_write and diff_opts and diff_opts.provider == nil then
@@ -249,6 +268,7 @@ function M.setup(user, plugin_config)
       diff_opts.provider.setup({ hint = M.hint_text(config.review, { proposal = true }) })
     end
 
+    require("claudecode.review.picker").setup({ keymaps = config.review.keymaps })
     local function show()
       require("claudecode.review.picker").show(config.review.picker)
     end

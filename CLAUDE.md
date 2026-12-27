@@ -12,7 +12,7 @@ claudecode.nvim - A Neovim plugin that implements the same WebSocket-based MCP p
 
 A product of its own, built on [coder/claudecode.nvim](https://github.com/coder/claudecode.nvim) ("upstream"). The sections below this one are upstream's. Ours on top:
 
-- **Hunk review** (`lua/claudecode/review/`): `init.lua` is the engine, `controller.lua` ties it to the stored bases, `render.lua` draws, `provider.lua` answers `openDiff` in Manual mode, `notes.lua` holds notes for Claude.
+- **Hunk review** (`lua/claudecode/review/`): `init.lua` is the engine, `controller.lua` ties it to the stored bases, `render.lua` draws, `provider.lua` answers `openDiff` in Manual mode, `notes.lua` holds notes for Claude, `plan.lua` shows Claude's plan, `picker.lua` the lists and `claude://review`, `bridge.lua` Claude's state for the statusline.
 - **Hooks** (`lua/claudecode/hooks/`): every Claude Neovim starts gets `claude --settings <file>`; each hook is `nvim --clean --headless -l hooks/run.lua <event>`.
 - **Zen** (`lua/claudecode/zen/`), **accounts** (`features/cswap.lua`), options and wiring (`features/init.lua`), the LazyVim spec (`lazyvim/claudecode.lua`).
 

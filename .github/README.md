@@ -10,7 +10,7 @@
 Built on [coder/claudecode.nvim](https://github.com/coder/claudecode.nvim) and kept up to date with it. The plugin connects the `claude` CLI to Neovim over the protocol of Anthropic's VS Code extension and adds:
 
 - **Hunk review**: keep or revert each change, not the whole file.
-- **Notes for Claude**: write what to rework right under the line, then send every note at once.
+- **Notes for Claude**: write what to rework right under the line, in any file, then send every note at once.
 - **Zen mode**: Claude full screen inside Neovim, the code one key away.
 - **Accounts**: `:ClaudeCode run 1` switches the Claude account through [cswap](https://github.com/realiti4/claude-swap).
 
@@ -50,13 +50,13 @@ Claude's permission mode picks the review; shift+tab in Claude switches it.
 | Manual (`default`)                   | The proposal opens in Neovim; you decide before Claude writes |
 | Auto, `bypassPermissions`, `dontAsk` | Claude writes; the changes wait for you as hunks              |
 | Accept edits                         | Claude writes; the plugin keeps the edit without review       |
-| Plan                                 | No review                                                     |
+| Plan                                 | The plan opens in Neovim for your notes                       |
 
 `<leader>am` in the LazyVim spec starts Claude in Manual mode. A Claude you start outside Neovim has no hooks and no review after write.
 
 ## Hunk review
 
-Claude edits your files; the plugin shows each change on top of the code: deleted lines in red above it, added lines in green, changed words highlighted. The statusline counts what waits: `review: 4 files`.
+Claude edits your files; the plugin shows each change on top of the code: deleted lines in red above it, added lines in green, changed words highlighted. The statusline says what Claude does and counts what waits: `Claude: 2/5 Writing tests · review: 4 files`.
 
 | Key                         | Action                          |
 | --------------------------- | ------------------------------- |
@@ -66,15 +66,20 @@ Claude edits your files; the plugin shows each change on top of the code: delete
 | `]k` / `[k`                 | Next / previous hunk, then file |
 | `cr` / `cR`                 | Note for Claude / send all      |
 | `<leader>ak`                | Files waiting for review        |
+| `<leader>aK`                | All changes in one buffer       |
 | `<leader>an`                | Your notes                      |
 
-After `cs` or `cx` the cursor moves on. Claude learns what you reverted with its next step. Your own edits outside a hunk stay yours. Review survives restarts and follows git: a commit counts as keeping.
+After `cs` or `cx` the cursor moves on. `cr` and `<leader>an` work in every file, also on code Claude never touched: say what to change, and the edit comes back as hunks. Claude learns what you reverted with its next step. Your own edits outside a hunk stay yours. Review survives restarts and follows git: a commit counts as keeping.
 
 Reviewed: Edit, Write, MultiEdit, NotebookEdit, and the files Bash changes in git repositories and their worktrees. Not reviewed: binary files, files over 2 MB, changes made outside Claude. Details: `:help claudecode-review`.
 
 ## Review before write
 
 In Manual mode the proposal opens in place of the file, with the same hunks and keys. Once every hunk is decided, Claude gets the text you kept; `:w` answers at once, `cS` and `cX` take or refuse it all. `cr` reverts a hunk with a reason, and Claude reworks it in the same turn. `review.before_write = false` brings back upstream's diff views.
+
+## Claude's plan
+
+When Claude asks you to approve its plan, the plan file opens in Neovim. Leave notes on its lines with `cr`, and `cR` puts them into Claude's dialog as "Tell Claude what to change": Claude rewrites the plan, and the window shows the new one. Approve in Claude's dialog; the window goes back to your file.
 
 ## Zen mode
 

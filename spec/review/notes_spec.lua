@@ -431,6 +431,151 @@ describe("review notes", function()
       assert.equal(1, #notes.list())
       assert.matches("wrap the error", vim.fn.getreg('"'))
     end)
+
+    describe("on code Claude did not change", function()
+      local plain
+
+      before_each(function()
+        notes.setup({ note_keymap = "cr", note_range_keymap = "<leader>an" })
+        plain = work .. "/plain.lua"
+        write_file(plain, "local M = {}\n\nfunction M.total(items)\n  return #items\nend\n")
+        vim.cmd.edit(vim.fn.fnameescape(plain))
+      end)
+
+      it("takes a note with cr and sends Claude the code as it is", function()
+        vim.api.nvim_win_set_cursor(0, { 4, 0 })
+
+        press("crsum the prices<S-CR>")
+
+        assert.equal(1, #sent)
+        assert.equal(
+          table.concat({
+            "Notes from Neovim.",
+            "Please act on each note:",
+            "",
+            "1. " .. plain .. ":4",
+            "```lua",
+            "return #items",
+            "```",
+            "sum the prices",
+          }, "\n"),
+          sent[1]
+        )
+      end)
+
+      it("takes the selected lines with <leader>an, without the indentation they share", function()
+        write_file(plain, "local M = {}\n\nfunction M.total(items)\n  if #items == 0 then\n    return 0\n  end\nend\n")
+        vim.cmd.edit({ bang = true })
+        vim.api.nvim_win_set_cursor(0, { 4, 0 })
+
+        press("Vjj\\anguard against nil<S-CR>")
+
+        assert.equal(1, #sent)
+        local block = { "1. " .. plain .. ":4-6", "```lua", "if #items == 0 then", "  return 0", "end", "```" }
+        assert.is_truthy(sent[1]:find(table.concat(block, "\n"), 1, true))
+      end)
+
+      it("keeps cr in a file once every hunk of it is decided", function()
+        local other = work .. "/b.txt"
+        write_file(other, "x\ny\n")
+        store:snapshot(other)
+        write_file(other, "x\nY\n")
+        controller.refresh_pending()
+        vim.cmd.edit(vim.fn.fnameescape(other))
+        local other_buf = vim.api.nvim_get_current_buf()
+        vim.api.nvim_win_set_cursor(0, { 2, 0 })
+        press("cs")
+        assert.is_false(engine.is_attached(other_buf))
+
+        press("crname it<CR>")
+
+        assert.equal(1, #notes.list())
+        assert.equal(other, notes.list()[1].path)
+      end)
+
+      it("stays in the file after Enter, also with advance = 'file'", function()
+        local jumped = false
+        engine.setup({
+          note = notes.open,
+          advance = "file",
+          goto_file = function()
+            jumped = true
+            return true
+          end,
+        })
+        vim.api.nvim_win_set_cursor(0, { 4, 0 })
+
+        press("crsum the prices<CR>")
+
+        assert.is_false(jumped)
+        assert.same({ 4, 0 }, vim.api.nvim_win_get_cursor(0))
+      end)
+
+      it("leaves cr alone in help and in a terminal", function()
+        vim.cmd.help("help")
+        local help_buf = vim.api.nvim_get_current_buf()
+        vim.cmd("enew | terminal")
+        local term_buf = vim.api.nvim_get_current_buf()
+        notes.setup({ note_keymap = "cr", note_range_keymap = "<leader>an" })
+
+        for _, bufnr in ipairs({ help_buf, term_buf }) do
+          local map = vim.api.nvim_buf_call(bufnr, function()
+            return vim.fn.maparg("cr", "n", false, true)
+          end)
+          assert.is_nil(map.buffer)
+        end
+      end)
+
+      it("leaves another plugin's cr in its buffers", function()
+        local group = vim.api.nvim_create_augroup("NotesSpecTheirs", { clear = true })
+        vim.api.nvim_create_autocmd("FileType", {
+          group = group,
+          pattern = "lua",
+          callback = function(ev)
+            vim.keymap.set("n", "cr", "<Nop>", { buffer = ev.buf, desc = "theirs" })
+          end,
+        })
+        local theirs = work .. "/theirs.lua"
+        write_file(theirs, "return 1\n")
+
+        vim.cmd.edit(vim.fn.fnameescape(theirs))
+
+        vim.api.nvim_del_augroup_by_id(group)
+        assert.equal("lua", vim.bo.filetype)
+        assert.equal("theirs", vim.fn.maparg("cr", "n", false, true).desc)
+      end)
+
+      it("sends notes on Claude's edits and on other code in one message", function()
+        vim.api.nvim_win_set_cursor(0, { 4, 0 })
+        press("crsum the prices<CR>")
+        vim.cmd.edit(vim.fn.fnameescape(file))
+        vim.api.nvim_win_set_cursor(0, { 2, 0 })
+
+        press("crwrap the error<S-CR>")
+
+        assert.equal(
+          table.concat({
+            "Notes from my review in Neovim.",
+            "Lines with - are what you removed, + what you added.",
+            "Please act on each note:",
+            "",
+            "1. " .. file .. ":2",
+            "```diff",
+            "- 2",
+            "+ X",
+            "```",
+            "wrap the error",
+            "",
+            "2. " .. plain .. ":4",
+            "```lua",
+            "return #items",
+            "```",
+            "sum the prices",
+          }, "\n"),
+          sent[1]
+        )
+      end)
+    end)
   end)
 
   describe("as a decision on the hunk", function()

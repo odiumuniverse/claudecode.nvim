@@ -93,20 +93,21 @@ describe("review hooks wiring", function()
     assert.equal(hooks.state_dir("/a"), hooks.state_dir("/a"))
   end)
 
-  it("registers the hooks for edits, Bash, prompts and Claude's notifications", function()
+  it("registers the hooks for edits, Bash, prompts, Claude's notifications and the end of its turn", function()
     hooks.decorate("claude", nil, {})
     local settings = vim.json.decode(table.concat(vim.fn.readfile(hooks.settings_file()), "\n"))
 
-    for _, event in ipairs({ "PreToolUse", "PostToolUse", "UserPromptSubmit", "Notification" }) do
+    for _, event in ipairs({ "PreToolUse", "PostToolUse", "UserPromptSubmit", "Notification", "Stop" }) do
       local entry = settings.hooks[event][1]
       assert.equal("command", entry.hooks[1].type)
       assert.matches("hooks/run%.lua' " .. event .. "$", entry.hooks[1].command)
       assert.is_true(entry.hooks[1].timeout > 0)
     end
-    assert.equal("Edit|Write|MultiEdit|NotebookEdit|Bash", settings.hooks.PreToolUse[1].matcher)
-    -- After a call only: Neovim follows Claude into a worktree and out of it.
+    -- Claude's plan opens in Neovim, and goes once you approve it.
+    assert.equal("Edit|Write|MultiEdit|NotebookEdit|Bash|ExitPlanMode", settings.hooks.PreToolUse[1].matcher)
+    -- After a call only: Neovim follows Claude into a worktree and out of it, and counts its tasks.
     assert.equal(
-      "Edit|Write|MultiEdit|NotebookEdit|Bash|EnterWorktree|ExitWorktree",
+      "Edit|Write|MultiEdit|NotebookEdit|Bash|ExitPlanMode|EnterWorktree|ExitWorktree|TaskCreate|TaskUpdate|TodoWrite",
       settings.hooks.PostToolUse[1].matcher
     )
   end)

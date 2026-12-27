@@ -143,6 +143,25 @@ describe("feature options", function()
     assert.equal("custom", features.hint_text(features.config({ review = { hint = "custom" } }).review, proposal))
   end)
 
+  it("says over Claude's plan how to answer it, with your keys, even with the hunk hint off", function()
+    local plan = { plan = true }
+    assert.equal(
+      "Claude's plan · cr note · cR sends the notes · approve in Claude",
+      features.hint_text(features.config(nil).review, plan)
+    )
+    assert.equal(
+      "Claude's plan · gn note · approve in Claude",
+      features.hint_text(
+        features.config({ review = { hint = false, keymaps = { note = "gn" }, notes = { send_keymap = false } } }).review,
+        plan
+      )
+    )
+    assert.equal(
+      "Claude's plan · approve in Claude",
+      features.hint_text(features.config({ review = { notes = { enabled = false } } }).review, plan)
+    )
+  end)
+
   it("moves on to the next hunk after a decision, and lets ]k cross files, by default", function()
     local review = features.config(nil).review
 

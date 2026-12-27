@@ -75,6 +75,79 @@ describe("hook handlers", function()
     }, got)
   end)
 
+  describe("Claude's turn", function()
+    local notify, send, got
+
+    before_each(function()
+      notify = require("claudecode.hooks.notify")
+      send, got = notify.send, {}
+      notify.send = function(_, payload)
+        got[#got + 1] = payload
+        return true
+      end
+    end)
+
+    after_each(function()
+      notify.send = send
+    end)
+
+    it("tells Neovim when Claude is done", function()
+      local input = { hook_event_name = "Stop", session_id = "s1", last_assistant_message = "Done." }
+
+      local output = handlers.handle("Stop", input, { dir = dir, nvim = "/tmp/nvim.sock" })
+
+      assert.is_nil(output)
+      assert.same({ { event = "Stop", session_id = "s1" } }, got)
+    end)
+
+    it("tells Neovim when you send Claude a prompt", function()
+      local input = { hook_event_name = "UserPromptSubmit", session_id = "s1", prompt = "hi" }
+
+      handlers.handle("UserPromptSubmit", input, { dir = dir, nvim = "/tmp/nvim.sock" })
+
+      assert.same({ { event = "UserPromptSubmit", session_id = "s1" } }, got)
+    end)
+
+    it("hands Claude's plan to Neovim and leaves the answer to Claude's own dialog", function()
+      local input = {
+        hook_event_name = "PreToolUse",
+        session_id = "s1",
+        cwd = work,
+        permission_mode = "plan",
+        tool_name = "ExitPlanMode",
+        tool_use_id = "toolu_7",
+        tool_input = { plan = "# Plan\n1. Add discount", planFilePath = work .. "/plan.md" },
+      }
+
+      local output = handlers.handle("PreToolUse", input, { dir = dir, nvim = "/tmp/nvim.sock", before_write = true })
+
+      assert.is_nil(output)
+      assert.same(
+        { { event = "Plan", session_id = "s1", path = work .. "/plan.md", plan = "# Plan\n1. Add discount" } },
+        got
+      )
+    end)
+
+    it("passes on what Claude did to its task list", function()
+      local input = {
+        hook_event_name = "PostToolUse",
+        session_id = "s1",
+        cwd = work,
+        tool_name = "TaskCreate",
+        tool_use_id = "toolu_9",
+        tool_input = { subject = "alpha", description = "Task alpha", activeForm = "Doing alpha" },
+        tool_response = { task = { id = "1", subject = "alpha", description = "Task alpha" } },
+      }
+
+      handlers.handle("PostToolUse", input, { dir = dir, nvim = "/tmp/nvim.sock" })
+
+      assert.equal(1, #got)
+      assert.equal("TaskCreate", got[1].tool_name)
+      assert.same(input.tool_input, got[1].tool_input)
+      assert.same(input.tool_response, got[1].tool_response)
+    end)
+  end)
+
   describe("a file bigger than MAX_BYTES", function()
     local max
 

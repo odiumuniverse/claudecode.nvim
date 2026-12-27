@@ -70,13 +70,15 @@ local function file_encoding(path, bytes)
   return text.detect(bytes)
 end
 
-local function editor_window()
+---The window where a buffer from Claude shows in place of your file: a proposal, Claude's plan.
+---@return integer win
+function M.editor_window()
   local find = require("claudecode.diff")._find_main_editor_window
   local win = find and find()
   if win and vim.api.nvim_win_is_valid(win) then
     return win
   end
-  -- Only Claude is on screen: give the proposal a window left of it.
+  -- Only Claude is on screen: give the buffer a window left of it.
   vim.cmd("topleft vsplit")
   return vim.api.nvim_get_current_win()
 end
@@ -303,7 +305,7 @@ function M.open(ctx)
   vim.b[buf].claudecode_diff_tab_name = ctx.tab_name
   vim.b[buf].claudecode_proposal = true
 
-  local win = editor_window()
+  local win = M.editor_window()
   local session = {
     ctx = ctx,
     path = store_mod.normalize(ctx.old_file_path),

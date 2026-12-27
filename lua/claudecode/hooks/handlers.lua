@@ -8,6 +8,8 @@ local uv = vim.uv or vim.loop
 local M = {}
 
 local EDIT_TOOLS = { Edit = true, Write = true, MultiEdit = true, NotebookEdit = true }
+-- Claude's task list: the statusline counts it.
+local TASK_TOOLS = { TaskCreate = true, TaskUpdate = true, TodoWrite = true }
 
 -- Bigger files and binary files stay out of review: extmarks over megabytes of text crawl.
 M.MAX_BYTES = 2 * 1024 * 1024
@@ -166,6 +168,19 @@ local function take_summary(store, input)
 end
 
 local function pre_tool_use(store, input, env)
+  if input.tool_name == "ExitPlanMode" then
+    -- The plan opens in Neovim for reading and notes; Claude's own dialog takes the answer, so the
+    -- hook decides nothing.
+    local tool_input = type(input.tool_input) == "table" and input.tool_input or {}
+    require("claudecode.hooks.notify").send(env.nvim, {
+      event = "Plan",
+      session_id = input.session_id,
+      path = type(tool_input.planFilePath) == "string" and tool_input.planFilePath or nil,
+      -- Claude may write the file only after this hook.
+      plan = type(tool_input.plan) == "string" and tool_input.plan or nil,
+    })
+    return nil
+  end
   if EDIT_TOOLS[input.tool_name] then
     local path = edit_path(input)
     local text, too_big = nil, false
@@ -233,6 +248,9 @@ local function post_tool_use(store, input, env)
     files = {},
     untracked_changed = {},
   }
+  if TASK_TOOLS[input.tool_name] then
+    payload.tool_input, payload.tool_response = input.tool_input, input.tool_response
+  end
 
   -- The mode can change between the two hooks of one call (shift+tab, "Yes, and switch to accept
   -- edits" at Claude's prompt). An edit goes without review if PreToolUse took it so (a copy of the
@@ -345,7 +363,11 @@ function M.handle(event, input, env)
   elseif event == "PostToolUse" then
     return post_tool_use(store, input, env)
   elseif event == "UserPromptSubmit" then
+    -- The statusline says Claude works, and later when it is done.
+    require("claudecode.hooks.notify").send(env.nvim, { event = "UserPromptSubmit", session_id = input.session_id })
     return context("UserPromptSubmit", take_summary(store, input))
+  elseif event == "Stop" then
+    require("claudecode.hooks.notify").send(env.nvim, { event = "Stop", session_id = input.session_id })
   elseif event == "Notification" then
     -- "Claude is waiting for your input": shown in Neovim, since the settings turn Claude's own
     -- notification off.

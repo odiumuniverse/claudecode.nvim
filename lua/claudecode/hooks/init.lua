@@ -6,9 +6,10 @@
 
 local M = {}
 
-M.MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash"
--- After a call only: Neovim follows Claude into a worktree and out of it.
-M.POST_MATCHER = M.MATCHER .. "|EnterWorktree|ExitWorktree"
+-- ExitPlanMode: Claude's plan opens in Neovim, and goes once you approve it.
+M.MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|ExitPlanMode"
+-- After a call only: Neovim follows Claude into a worktree and out of it, and counts its tasks.
+M.POST_MATCHER = M.MATCHER .. "|EnterWorktree|ExitWorktree|TaskCreate|TaskUpdate|TodoWrite"
 M.TIMEOUT_S = 30
 
 local state = { active = false, state_root = nil, progpath = nil, script = nil }
@@ -88,6 +89,8 @@ local function write_settings()
       UserPromptSubmit = { { hooks = { hook("UserPromptSubmit") } } },
       -- "Claude is waiting for your input" and the like come to Neovim as vim.notify.
       Notification = { { hooks = { hook("Notification") } } },
+      -- The statusline says when Claude is done.
+      Stop = { { hooks = { hook("Stop") } } },
     },
     -- Claude Code picks a desktop notification by the terminal it finds in its environment: under
     -- some multiplexers or Kitty it writes Kitty's OSC 99, which the Neovim terminal passes on and the

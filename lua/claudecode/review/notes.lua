@@ -17,6 +17,8 @@ local track_ns = vim.api.nvim_create_namespace("claudecode_review_notes_track")
 ---@field advance? boolean
 ---@field send_keymap? string|false Global normal-mode key that sends every note
 ---@field local_send_keymap? string|false The same in a file under review or with a note; Enter without notes
+---@field note_keymap? string|false Normal-mode key for a note on the line, in every file
+---@field note_range_keymap? string|false Visual-mode key for a note on the selected lines, in every file
 
 ---@class ClaudeCodeReviewNote
 ---@field id integer
@@ -26,12 +28,55 @@ local track_ns = vim.api.nvim_create_namespace("claudecode_review_notes_track")
 ---@field text string
 ---@field created_at integer
 
-local DEFAULTS = { send = "batch", advance = true, send_keymap = false, local_send_keymap = false }
+local DEFAULTS = {
+  send = "batch",
+  advance = true,
+  send_keymap = false,
+  local_send_keymap = false,
+  note_keymap = false,
+  note_range_keymap = false,
+}
 
 local config = vim.deepcopy(DEFAULTS)
 
 ---@type { dir: string|nil, notes: ClaudeCodeReviewNote[], marks: table<integer, { buf: integer, track: integer, shown: integer }>, send_key: string|nil }
 local state = { dir = nil, notes = {}, marks = {}, send_key = nil }
+
+---Does a buffer-local mapping of another plugin hold the key? Then it stays.
+---@param bufnr integer
+---@param mode string
+---@param lhs string
+---@return boolean
+local function taken(bufnr, mode, lhs)
+  return vim.api.nvim_buf_call(bufnr, function()
+    return vim.fn.maparg(lhs, mode, false, true)
+  end).buffer == 1
+end
+
+---The note keys in a file Claude never touched, as Cursor's Cmd+K: select, say what to do, and the
+---change comes back as hunks. Mapped before the review attaches, which keeps a buffer's own mappings
+---and gives them back once every hunk is decided. Not in a terminal, help, a list or a tree, and not
+---over a buffer-local mapping of another plugin.
+---@param bufnr integer
+local function map_note_keys(bufnr)
+  if vim.bo[bufnr].buftype ~= "" or vim.api.nvim_buf_get_name(bufnr) == "" then
+    return
+  end
+  local function map(mode, lhs, callback)
+    if lhs and not taken(bufnr, mode, lhs) then
+      vim.keymap.set(mode, lhs, callback, { buffer = bufnr, desc = "Claude: note for Claude" })
+    end
+  end
+  map("n", config.note_keymap, function()
+    local row = vim.api.nvim_win_get_cursor(0)[1]
+    M.open(bufnr, row, row)
+  end)
+  map("x", config.note_range_keymap, function()
+    local first, last = vim.fn.line("v"), vim.fn.line(".")
+    vim.cmd.normal({ args = { vim.keycode("<Esc>") }, bang = true })
+    M.open(bufnr, math.min(first, last), math.max(first, last))
+  end)
+end
 
 ---@param opts ClaudeCodeReviewNotesOpts|nil
 function M.setup(opts)
@@ -52,8 +97,11 @@ function M.setup(opts)
     local noted = vim.iter(state.marks):any(function(_, mark)
       return mark.buf == bufnr
     end)
-    if vim.api.nvim_buf_is_loaded(bufnr) and (noted or require("claudecode.review").is_attached(bufnr)) then
-      M.map_send(bufnr)
+    if vim.api.nvim_buf_is_loaded(bufnr) then
+      if noted or require("claudecode.review").is_attached(bufnr) then
+        M.map_send(bufnr)
+      end
+      map_note_keys(bufnr)
     end
   end
   pcall(vim.api.nvim_del_user_command, "ClaudeCodeReviewSend")
@@ -84,14 +132,7 @@ function M.map_send(bufnr)
     pcall(vim.keymap.del, "n", mapped, { buffer = bufnr })
     vim.b[bufnr].claudecode_notes_send = nil
   end
-  if not lhs then
-    return
-  end
-  -- A buffer-local mapping of another plugin on the key stays.
-  local theirs = vim.api.nvim_buf_call(bufnr, function()
-    return vim.fn.maparg(lhs, "n", false, true)
-  end)
-  if theirs.buffer == 1 then
+  if not lhs or taken(bufnr, "n", lhs) then
     return
   end
   vim.keymap.set("n", lhs, function()
@@ -256,13 +297,14 @@ local function undraw(note)
   state.marks[note.id] = nil
 end
 
----Draw the notes of a buffer that was just read.
+---Draw the notes of a buffer that was just read, and give it the note keys.
 ---@param bufnr integer
 function M.attach(bufnr)
   local path = path_of(bufnr)
   if not path then
     return
   end
+  map_note_keys(bufnr)
   for _, note in ipairs(state.notes) do
     if note.path == path then
       draw(note, bufnr)
@@ -476,9 +518,11 @@ function M.open(bufnr, first, last, opts)
     keys = {
       ["<CR>"] = config.send == "enter" and save_and_send or function(text)
         save(bufnr, first, last, text, note)
-        -- A note is a decision on the hunk: on to the next one, as after cs.
-        if advance and text ~= "" then
-          require("claudecode.review").move_on(bufnr, first)
+        -- A note is a decision on the hunk: on to the next one, as after cs. In a file without review
+        -- it decides nothing, and the cursor stays.
+        local review = require("claudecode.review")
+        if advance and text ~= "" and review.is_attached(bufnr) then
+          review.move_on(bufnr, first)
         end
       end,
       ["<S-CR>"] = save_and_send,
@@ -617,9 +661,9 @@ end
 ---removed at, what it added with "+", the rest as it is. A note on the line under a deleted comment
 ---used to send only that line, and Claude never learned which comment the note meant.
 ---@param item ClaudeCodeReviewNoteItem
+---@param diff ClaudeCodeReviewNoteDiff
 ---@return string[]
-local function excerpt(item)
-  local diff = M.diff(item)
+local function excerpt(item, diff)
   local out = {}
   local function removed(hunk)
     for i, line in ipairs(hunk.base_lines) do
@@ -657,6 +701,35 @@ local function excerpt(item)
   return out
 end
 
+---The code of a note on lines Claude did not change, as it is in the file, without the indentation
+---its lines share.
+---@param item ClaudeCodeReviewNoteItem
+---@param diff ClaudeCodeReviewNoteDiff
+---@return string[]
+local function plain_excerpt(item, diff)
+  local stop = math.min(item.last, item.first + EXCERPT_LINES - 1)
+  local lines = vim.list_slice(diff.lines, item.first, stop)
+  local prefix
+  for _, line in ipairs(lines) do
+    if line:find("%S") then
+      local lead = line:match("^%s*")
+      local n = 0
+      while prefix and n < #prefix and n < #lead and prefix:byte(n + 1) == lead:byte(n + 1) do
+        n = n + 1
+      end
+      prefix = prefix and prefix:sub(1, n) or lead
+    end
+  end
+  local out = {}
+  for _, line in ipairs(lines) do
+    out[#out + 1] = (line:sub(#(prefix or "") + 1):gsub("%s+$", ""))
+  end
+  if item.last > stop then
+    out[#out + 1] = "…"
+  end
+  return out
+end
+
 ---A path as Claude names it: relative to the working directory when the file is inside it.
 ---@param path string
 ---@return string
@@ -668,64 +741,115 @@ local function display_path(path)
   return path
 end
 
----The message that carries every note to Claude. The code of each note goes in a diff block: Claude
+---The message that carries every note to Claude. The code of each note goes in a fenced block: Claude
 ---Code shows the message as Markdown, and without the block `+ line` turned into a list item drawn
----with "-", and `# comment` into a heading.
+---with "-", and `# comment` into a heading. A note on Claude's change gets a diff block; a note on
+---code Claude did not change gets the code as it is, in a block of its language.
 ---@return string
 function M.message()
-  local parts = {
-    "Notes on your edits from my review in Neovim.",
-    "Lines with - are what you removed, + what you added.",
-    "Please rework these places:",
-  }
-  for i, item in ipairs(M.items()) do
+  local items, on_edits, notes = M.items(), 0, {}
+  for i, item in ipairs(items) do
+    local diff = M.diff(item)
     local range = item.first == item.last and tostring(item.first) or (item.first .. "-" .. item.last)
-    parts[#parts + 1] = ""
-    parts[#parts + 1] = ("%d. %s:%s"):format(i, display_path(item.path), range)
-    local lines = excerpt(item)
+    local parts = { "", ("%d. %s:%s"):format(i, display_path(item.path), range) }
+    local lines, fence
+    if #diff.near > 0 then
+      on_edits = on_edits + 1
+      lines, fence = excerpt(item, diff), "```diff"
+    else
+      local filetype = item.bufnr and vim.bo[item.bufnr].filetype or vim.filetype.match({ filename = item.path })
+      lines, fence = plain_excerpt(item, diff), "```" .. (filetype or "")
+    end
     if #lines > 0 then
-      parts[#parts + 1] = "```diff"
+      parts[#parts + 1] = fence
       vim.list_extend(parts, lines)
       parts[#parts + 1] = "```"
     end
     vim.list_extend(parts, vim.split(item.text, "\n", { plain = true }))
+    vim.list_extend(notes, parts)
   end
-  return table.concat(parts, "\n")
+  local legend = "Lines with - are what you removed, + what you added."
+  local header
+  if on_edits == #items then
+    header = { "Notes on your edits from my review in Neovim.", legend, "Please rework these places:" }
+  elseif on_edits > 0 then
+    header = { "Notes from my review in Neovim.", legend, "Please act on each note:" }
+  else
+    header = { "Notes from Neovim.", "Please act on each note:" }
+  end
+  return table.concat(vim.list_extend(header, notes), "\n")
 end
 
----Send every note to the Claude terminal in Neovim and forget them. Without a terminal to take
----the message the notes stay, and the message goes to the clipboard.
----@return boolean sent
+---Send every note to Claude and forget them. While Claude asks you to approve its plan, they go into
+---its dialog as what to change; else to its prompt. Without a Claude to take the message the notes
+---stay, and the message goes to the clipboard.
+---@return boolean sent False when the message went to the clipboard
 function M.send_all()
   if #state.notes == 0 then
     vim.notify("claudecode: no notes to send", vim.log.levels.INFO)
     return false
   end
   local message = M.message()
+  local sent = {}
+  for _, note in ipairs(state.notes) do
+    sent[note.id] = true
+  end
   local count = #state.notes
+  local function forget_sent()
+    for _, note in ipairs(state.notes) do
+      if sent[note.id] then
+        undraw(note)
+      end
+    end
+    -- A note you saved while the dialog took the message stays for later.
+    state.notes = vim.tbl_filter(function(note)
+      return not sent[note.id]
+    end, state.notes)
+    persist()
+    vim.notify(("claudecode: sent %d %s to Claude"):format(count, count == 1 and "note" or "notes"))
+  end
+  local function keep(warning)
+    pcall(vim.fn.setreg, "+", message)
+    vim.fn.setreg('"', message)
+    vim.notify(warning .. ". The notes stay, and the message is in the clipboard", vim.log.levels.WARN)
+  end
   local terminal = require("claudecode.terminal")
   -- Asked first, so that only this one warning shows when Claude is not running here. A pane provider (rex, ghostty)
   -- knows whether its pane runs only when it sends.
   local term_buf = terminal.get_active_terminal_bufnr()
   local in_pane = terminal.claude_in_pane()
   local running = term_buf ~= nil and vim.api.nvim_buf_is_valid(term_buf) or in_pane
-  if running and terminal.send_to_terminal(message) then
-    for _, note in ipairs(state.notes) do
-      undraw(note)
+  local function to_prompt()
+    if running and terminal.send_to_terminal(message) then
+      forget_sent()
+      return true
     end
-    state.notes = {}
-    persist()
-    vim.notify(("claudecode: sent %d %s to Claude"):format(count, count == 1 and "note" or "notes"))
-    return true
+    keep(
+      in_pane and "claudecode: the notes did not reach Claude's pane" or "claudecode: Claude is not running in Neovim"
+    )
+    return false
   end
-  pcall(vim.fn.setreg, "+", message)
-  vim.fn.setreg('"', message)
-  vim.notify(
-    (in_pane and "claudecode: the notes did not reach Claude's pane" or "claudecode: Claude is not running in Neovim")
-      .. ". The notes stay, and the message is in the clipboard",
-    vim.log.levels.WARN
-  )
-  return false
+  local plan = require("claudecode.review.plan")
+  if not plan.asking() then
+    return to_prompt()
+  end
+  -- Text typed into a pane would land in the dialog wherever its cursor is, and Neovim cannot see it.
+  if in_pane then
+    keep("claudecode: Claude asks about its plan in its pane: paste the notes into 'Tell Claude what to change'")
+    return false
+  end
+  plan.answer(message, function(ok, asking)
+    if ok then
+      forget_sent()
+    elseif asking then
+      -- Typed into the dialog, the message would pick an option.
+      keep("claudecode: Claude's plan dialog did not take the notes: paste them into 'Tell Claude what to change'")
+    else
+      -- The dialog is gone: you answered it in Claude yourself.
+      to_prompt()
+    end
+  end)
+  return true
 end
 
 return M
