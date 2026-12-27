@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 (2026-12-28)
 
-Upstream merged up to `d9ab81b` (2026-12-14): Claude can run in a Ghostty or Rex pane beside Neovim.
+Notes on any code, every change waiting for review in one buffer, Claude's plan in Neovim and Claude's state in the statusline. Upstream merged up to `d9ab81b` (2026-12-14): Claude can run in a Ghostty or Rex pane beside Neovim.
 
 ### Upgrading
 
